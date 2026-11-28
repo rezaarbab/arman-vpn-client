@@ -91,6 +91,9 @@ enum SettingsSection {
 /// A section's icon and name.
 typedef SettingsEntry = (SettingsSection, IconData, String);
 
+/// The layers' section, named once so the phone's list and the computer's cannot drift apart.
+const String privacySectionTitle = 'Privacy layers';
+
 /// The sections in the order a computer's list shows them, by group with its
 /// title; TUN settings where the computer has the TUN mode ([tun]). Servers,
 /// accounts, logs, and About are in the side menu there; the phone's list has
@@ -106,7 +109,7 @@ List<(String, List<SettingsEntry>)> settingsGroups(
       (SettingsSection.routing, Icons.alt_route_rounded, l.sectionRouting),
       // The layers are a section of their own now: a person who wants to know what
       // leaves the phone should not have to scroll past autostart and language for it.
-      (SettingsSection.privacy, Icons.shield_outlined, 'Privacy layers'),
+      (SettingsSection.privacy, Icons.shield_outlined, privacySectionTitle),
       if (tun) (SettingsSection.tun, Icons.vpn_lock_rounded, l.sectionTun),
     ],
   ),
@@ -579,6 +582,11 @@ class _SettingsPageState extends State<SettingsPage> {
             if (!fixed) const SizedBox(height: 16),
             if (open == SettingsSection.general)
               _general(l, s)
+            else if (open == SettingsSection.privacy)
+              // The layers are the phone's own switches and the answers the network gave: nothing
+              // here is read from the core's config, so a phone that is not connected must still be
+              // able to choose its second hop - which is exactly when this page is opened.
+              _privacy(l)
             else if (_config == null)
               const LinearProgressIndicator()
             else
@@ -588,7 +596,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 SettingsSection.upstreamProxy => _upstreamProxy(l),
                 SettingsSection.fragment => _fragment(l),
                 SettingsSection.routing => _routing(l),
-                SettingsSection.privacy => _privacy(l),
                 SettingsSection.tun => _tun(l),
                 SettingsSection.dns => _dns(l),
                 _ => _advanced(l),

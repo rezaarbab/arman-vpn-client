@@ -261,6 +261,7 @@ class _SettingsListState extends State<_SettingsList> {
     // port and web dashboard are a computer's.
     final offered = {
       SettingsSection.general,
+      SettingsSection.privacy,
       SettingsSection.routing,
       SettingsSection.relay,
       SettingsSection.fragment,
@@ -287,6 +288,13 @@ class _SettingsListState extends State<_SettingsList> {
           SettingsSection.general,
           Icons.tune_rounded,
           l.sectionGeneral,
+        ),
+        // Its own page, not a block inside General: this is where someone looks
+        // when they want to know what the carrier can read.
+        section(
+          SettingsSection.privacy,
+          Icons.shield_outlined,
+          privacySectionTitle,
         ),
         row(Icons.public_rounded, l.navServers, onOpenServers),
         row(
