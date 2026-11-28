@@ -56,6 +56,14 @@ object Admin {
         } else {
             e.remove("ad")
         }
+        // The About page's text, same deal: the panel's HTML, kept as it arrived. It is not a
+        // message and gets no receipt - it is a page the person walks to and reads.
+        val about = panel.optJSONObject("about")
+        if (about != null) {
+            e.putString("about", about.toString())
+        } else {
+            e.remove("about")
+        }
         // The dismissal belongs to one message: a new popup from the panel must not inherit the
         // silence of the last one.
         if (popup != null && p.getString("popup_dismissed", "") != popup.optString("id", "")) {
@@ -135,6 +143,21 @@ object Admin {
             "after" to o.optBoolean("after", false),
             "left" to o.optInt("left", 1),
         )
+    }
+
+    /**
+     * The About page's body, as the panel wrote it. Empty when the panel has nothing set, which
+     * is the app's own signal to show its built-in copy.
+     */
+    fun about(context: Context): Map<String, Any?> {
+        val raw = prefs(context).getString("about", "") ?: ""
+        if (raw.isEmpty()) return emptyMap()
+        val o = try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            return emptyMap()
+        }
+        return mapOf("html" to o.optString("html", ""))
     }
 
     /** The person answered the message: remember it for this id and promise the receipt. */

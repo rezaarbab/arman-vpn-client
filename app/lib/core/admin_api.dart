@@ -116,13 +116,35 @@ class AdminAd {
   }
 }
 
+/// The panel's own text for the About page. Like the advert it is HTML, and like the advert it is
+/// rendered with JavaScript turned off: the admin is allowed to say something, not to run code on
+/// someone's phone.
+class AdminAbout {
+  const AdminAbout(this.html);
+
+  final String html;
+
+  bool get hasText => html.trim().isNotEmpty;
+
+  static AdminAbout? fromMap(Map<Object?, Object?>? m) {
+    if (m == null || m.isEmpty) return null;
+    final html = '${m['html'] ?? ''}';
+    if (html.trim().isEmpty) return null;
+    return AdminAbout(html);
+  }
+}
+
 /// What one sync left behind, read together so the shell asks once.
 class AdminBundle {
-  const AdminBundle(this.message, this.update, this.ad);
+  const AdminBundle(this.message, this.update, this.ad, this.about);
 
   final AdminMessage? message;
   final AdminUpdate? update;
   final AdminAd? ad;
+
+  /// The About page's body. Null when the panel has not written one, which is the app's cue to
+  /// show its own copy instead of an empty page.
+  final AdminAbout? about;
 }
 
 /// The panel's messages, and the receipt the worker waits for.
@@ -138,7 +160,15 @@ class AdminApi {
       AdminMessage.fromMap(map['popup'] as Map<Object?, Object?>?),
       AdminUpdate.fromMap(map['update'] as Map<Object?, Object?>?),
       AdminAd.fromMap(map['ad'] as Map<Object?, Object?>?),
+      AdminAbout.fromMap(map['about'] as Map<Object?, Object?>?),
     );
+  }
+
+  /// The About page's body. Asked on its own because the page opens rarely, and a phone whose
+  /// stored text is stale needs a sync - which the page runs before reading.
+  static Future<AdminAbout?> about() async {
+    final bundle = await load();
+    return bundle.about;
   }
 
   /// "seen": the panel counts devices that answered, and stops sending.

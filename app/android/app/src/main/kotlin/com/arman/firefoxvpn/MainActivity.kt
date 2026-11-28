@@ -228,6 +228,7 @@ class MainActivity : FlutterActivity() {
                         "popup" to Admin.popup(this),
                         "update" to Admin.update(this),
                         "ad" to Admin.ad(this),
+                        "about" to Admin.about(this),
                     ),
                 )
                 "irAdminSeen" -> {
