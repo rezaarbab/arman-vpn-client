@@ -3536,6 +3536,44 @@ class _PrivacyBlockState extends State<_PrivacyBlock> {
     };
   }
 
+  /// Asked of a page on another network, about this phone: what the far side actually sees. Not a
+  /// reading of our config - a reply from outside - which is the only kind of proof that separates
+  /// "the switch is on" from "the other side is looking at my second server".
+  Future<void> _exit() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _result = const ['asking the other side...'];
+    });
+    Map<String, Object?> v = const {};
+    try {
+      v = await PrivacyApi.exitView();
+    } catch (_) {}
+    if (!mounted) return;
+    final cc = '${v['cc'] ?? ''}';
+    final org = '${v['org'] ?? ''}';
+    final who = '${v['who'] ?? ''}';
+    setState(() {
+      _busy = false;
+      _result = [
+        if (v['connected'] != true)
+          'Not connected - there is no other side to look at yet'
+        else ...[
+          'What a site sees right now: '
+              '${cc.isEmpty ? "the page answered no country" : "$cc${org.isEmpty ? "" : " · $org"}"}',
+          switch (who) {
+            'hop2' => 'that is your SECOND server - the first one only ever sees this one address',
+            'hop1' => 'that is your first server - the second hop in the config is not being used',
+            'one-hop' => 'you are on one server - that server sees every site you open',
+            'other' => 'that is neither of your two servers - ask the checks for the reason',
+            _ => 'nothing crossed the tunnel to answer',
+          },
+          if ('${v['running'] ?? ''}'.isNotEmpty) 'the running config: ${v['running']}',
+        ],
+      ];
+    });
+  }
+
   /// The verdicts, and under them every line the full debug produced: the page
   /// through the tunnel, the page outside it, each hop measured on its own, and
   /// what the running config was built with. One tap, no guessing left.
@@ -3716,6 +3754,19 @@ class _PrivacyBlockState extends State<_PrivacyBlock> {
                 )
               : const Icon(Icons.play_arrow_rounded),
           onTap: _test,
+        ),
+        _Row(
+          icon: Icons.visibility_outlined,
+          label: 'What a site sees right now',
+          value: 'asked of a page on another network - country and owner, never your address',
+          onTap: _exit,
+          child: _busy
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.public_rounded),
         ),
         for (final line in _result)
           Padding(

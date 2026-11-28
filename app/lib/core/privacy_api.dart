@@ -234,4 +234,11 @@ class PrivacyApi {
     final m = await _ch.invokeMethod<Map<Object?, Object?>>('blobPrivacyProgress');
     return m?.map((k, v) => MapEntry('$k', v)) ?? const {};
   }
+
+  /// What the page on the other side says about this phone: the country the traffic leaves from, the
+  /// organisation owning it, and which of the two servers that country belongs to. Never an address.
+  static Future<Map<String, Object?>> exitView() async {
+    final m = await _ch.invokeMethod<Map<Object?, Object?>>('blobPrivacyExit');
+    return m?.map((k, v) => MapEntry('$k', v)) ?? const {};
+  }
 }

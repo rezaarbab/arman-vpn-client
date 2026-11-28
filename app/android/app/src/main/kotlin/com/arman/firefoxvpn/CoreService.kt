@@ -79,6 +79,7 @@ class CoreService : VpnService() {
             lastFailure = ""
             log("connected")
             judgeChain()
+            judgeDns()
             notifier.notify(NOTIFICATION_ID, notification().build())
             ConnectWidget.updateAll(this)
             QuickTile.refresh(this)
@@ -227,6 +228,7 @@ class CoreService : VpnService() {
         keepStats()
         connected = false
         chainJudged = false
+        dnsJudged = false
         connectedSince = 0L
         dialStarted = 0L
         main.removeCallbacks(stats)
@@ -352,6 +354,7 @@ class CoreService : VpnService() {
         closeTun()
         connected = false
         chainJudged = false
+        dnsJudged = false
         main.removeCallbacks(stats)
         main.removeCallbacks(onCoreUp)
         try {
@@ -684,6 +687,38 @@ class CoreService : VpnService() {
             context.stopService(Intent(context, CoreService::class.java))
             QuickTile.refresh(context)
             ConnectWidget.updateAll(context)
+        }
+
+        /**
+         * The tunnel's own silence, about the one path no page test can reach: the apps' side.
+         *
+         * Every check the privacy page runs goes to the core's socks port, and that path works even
+         * when the browser is dead, because a socks request carries a name the far server resolves
+         * itself. A browser needs the tunnel to answer a lookup first. So the tunnel is watched
+         * quietly for five seconds: a phone with a usable tunnel moves something in that time on its
+         * own, and one that moves exactly nothing is a tunnel no app can use - which is what
+         * "everything worked until I switched the hardening on" is.
+         *
+         * One attempt per connect, and only while the resolver half is on.
+         */
+        @Volatile
+        private var dnsJudged = false
+
+        private fun judgeDns() {
+            val ctx = instance ?: return
+            if (dnsJudged) return
+            if (!Privacy.on(ctx) || !Privacy.dnsOn(ctx)) return
+            dnsJudged = true
+            Thread {
+                val moved = Privacy.quietBytes(ctx, 5000L)
+                if (moved > 0L) {
+                    log("tunnel: " + human(moved) + " crossed it on its own - the apps can use it")
+                    return@Thread
+                }
+                Privacy.setParts(ctx, false, Privacy.httpOn(ctx))
+                log("tunnel: nothing crossed it on its own in 5s - the core's resolver was the wall, it is switched off")
+                reconnect(ctx)
+            }.start()
         }
 
         /**

@@ -548,6 +548,57 @@ object Privacy {
     }
 
     /**
+     * What the far side of the tunnel sees, in the words a page uses about you: the country the
+     * traffic leaves from, and the organisation that owns that address. The address itself is never
+     * read, kept or printed - and this is not an echo of our own config, it is what the site answers
+     * back about the phone, so a person can see the difference between "the setting is on" and
+     * "the other side really is looking at my second server".
+     *
+     * `who` names whose country it is: `hop2` means the chain carries, `hop1` means the hop in the
+     * config is not being used, `none` means the page did not answer at all.
+     */
+    fun exitView(context: Context): Map<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        out["connected"] = CoreService.on
+        if (!CoreService.on) return out
+        val raw = runCatching {
+            NativeSec.probe(ELSEWHERE, "country_code;organization", TUNNEL_SOCKS)
+        }.getOrDefault("")
+        val parts = raw.split(';').map { it.trim() }
+        val cc = parts.getOrNull(0).orEmpty().uppercase()
+        val org = parts.getOrNull(1).orEmpty().take(48)
+        out["cc"] = if (cc.length == 2) cc else ""
+        out["org"] = org
+        val first = Flags.of(context, CoreService.pickedId(context)).uppercase()
+        val second = Flags.of(context, chainId(context)).uppercase()
+        out["who"] = when {
+            cc.length != 2 -> "none"
+            chainId(context).isEmpty() -> "one-hop"
+            second.length == 2 && cc == second -> "hop2"
+            first.length == 2 && cc == first -> "hop1"
+            else -> "other"
+        }
+        out["running"] = runningShape(context)
+        return out
+    }
+
+    /**
+     * Bytes that crossed the tunnel **on their own**, with nothing asked of it.
+     *
+     * This is the only way to see the path the phone's apps use: the app's own sockets are outside
+     * its VPN by design, so every page test answers about the socks inbound and nothing about the
+     * tun. A phone with a live tunnel moves something within a few seconds - lookups, push, QUIC -
+     * and a tunnel that moves exactly nothing while its apps are awake is a tunnel no browser can
+     * use, which is what "everything loads until I switched the hardening on" looks like from here.
+     */
+    fun quietBytes(context: Context, ms: Long): Long {
+        val a = CoreService.traffic
+        runCatching { Thread.sleep(ms) }
+        val b = CoreService.traffic
+        return (b.up - a.up) + (b.down - a.down)
+    }
+
+    /**
      * Whether the tunnel is carrying, as one number: 1 when a page arrived through it, 0 when
      * nothing arrived and the same page answers outside it, -1 when the pages refuse the phone
      * too and there is nothing to conclude.

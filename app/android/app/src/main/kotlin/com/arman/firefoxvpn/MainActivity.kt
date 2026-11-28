@@ -221,6 +221,8 @@ class MainActivity : FlutterActivity() {
                     result.success(Privacy.surveyRunning())
                 }
                 "blobPrivacyProgress" -> result.success(Privacy.surveyState())
+                // what the page on the other side says about this phone
+                "blobPrivacyExit" -> inAsk(result) { Privacy.exitView(this) }
                 "irAdmin" -> result.success(
                     mapOf(
                         "popup" to Admin.popup(this),
