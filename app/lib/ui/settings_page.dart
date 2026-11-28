@@ -83,6 +83,7 @@ enum SettingsSection {
   fragment,
   dns,
   routing,
+  privacy,
   tun,
   advanced,
 }
@@ -103,7 +104,9 @@ List<(String, List<SettingsEntry>)> settingsGroups(
     [
       (SettingsSection.general, Icons.tune_rounded, l.sectionGeneral),
       (SettingsSection.routing, Icons.alt_route_rounded, l.sectionRouting),
-      if (tun) (SettingsSection.tun, Icons.vpn_lock_rounded, l.sectionTun),
+      // The layers are a section of their own now: a person who wants to know what
+      // leaves the phone should not have to scroll past autostart and language for it.
+      (SettingsSection.privacy, Icons.shield_outlined, 'Privacy layers'),
       if (tun) (SettingsSection.tun, Icons.vpn_lock_rounded, l.sectionTun),
     ],
   ),
@@ -585,6 +588,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 SettingsSection.upstreamProxy => _upstreamProxy(l),
                 SettingsSection.fragment => _fragment(l),
                 SettingsSection.routing => _routing(l),
+                SettingsSection.privacy => _privacy(l),
                 SettingsSection.tun => _tun(l),
                 SettingsSection.dns => _dns(l),
                 _ => _advanced(l),
@@ -696,19 +700,6 @@ class _SettingsPageState extends State<SettingsPage> {
             (1, 'In a row, one at a time', null),
           ],
         ),
-        // Where the layers show. On a phone that connects every day the exit and the dropped
-        // hop belong on the first screen; on another, the first screen is one button and no more.
-        _Choice<int>(
-          icon: Icons.dashboard_outlined,
-          title: 'The privacy layers',
-          value: s.privHome ? 1 : 0,
-          onChanged: (v) => s.update(privHome: v == 1),
-          options: const [
-            (0, 'Only here, in settings', null),
-            (1, 'Also on the home page', null),
-          ],
-        ),
-        const _PrivacyBlock(),
         // The undo of a removal. A row marked dead and removed stays removed
         // through the next sync, so the list can end up thinner than the
         // person meant - and the way back has to be here, not in a file.
@@ -1059,6 +1050,44 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
       ),
+    );
+  }
+
+  /// What leaves the phone and who can read it: the two layers, the second hop, the pair survey and
+  /// the answers the network gave. Its own section, because a person looking for this should not
+  /// have to pass autostart and language on the way.
+  Widget _privacy(AppLocalizations l) {
+    final s = widget.settings;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Panel(
+          title: 'Where it shows',
+          icon: Icons.dashboard_outlined,
+          child: Column(
+            children: [
+              // On a phone that connects every day the exit and the dropped hop belong on the first
+              // screen; on another, the first screen is one button and no more.
+              _Choice<int>(
+                icon: Icons.dashboard_outlined,
+                title: 'The privacy layers',
+                value: s.privHome ? 1 : 0,
+                onChanged: (v) => s.update(privHome: v == 1),
+                options: const [
+                  (0, 'Only here, in settings', null),
+                  (1, 'Also on the home page', null),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        Panel(
+          title: 'The layers',
+          icon: Icons.shield_outlined,
+          child: const _PrivacyBlock(),
+        ),
+      ],
     );
   }
 
