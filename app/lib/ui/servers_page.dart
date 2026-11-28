@@ -353,6 +353,10 @@ class _ServersPageState extends State<ServersPage> {
         // the panel's commands still decide: refreshing the list is the
         // person's request, measuring it afterwards is the app's own
         if (_autoFlags) _flagPass();
+        // and the pings too: the rows a sync just delivered are the ones with no
+        // number beside them, so waiting for the next visit is why "auto ping is on
+        // but nothing measured until I left the page and came back" happened
+        if (_autoPing) _pingAll();
       });
     } finally {
       if (mounted) setState(() => _busy = false);
