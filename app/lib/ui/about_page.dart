@@ -62,20 +62,14 @@ class _AboutPageState extends State<AboutPage> {
       color: theme.colorScheme.onSurfaceVariant,
     );
     final about = _panel;
-    // The panel wrote this page, so its text leads and scrolls as the page itself. The two version
-    // lines stay underneath: "which copy is on this phone" is a fact about the phone, and no
-    // delivered text replaces it.
+    // The phone's own facts lead - which copy of the app and of the core this is - and the page the
+    // panel wrote comes under them. That is the order someone reaches this screen for: the answer to
+    // "what is installed here" should not sit below text somebody else chose.
     return ListView(
       padding: pagePadding(context),
       children: [
         if (about == null) PageTitle(l.navAbout),
-        if (about != null) ...[
-          Panel(
-            child: PanelHtml(html: about.html, style: theme.textTheme.bodyLarge),
-          ),
-          const SizedBox(height: 16),
-        ] else
-          const SizedBox(height: 20),
+        if (about == null) const SizedBox(height: 20),
         Panel(
           child: Column(
             children: [
@@ -124,6 +118,12 @@ class _AboutPageState extends State<AboutPage> {
             ],
           ),
         ),
+        if (about != null) ...[
+          const SizedBox(height: 16),
+          Panel(
+            child: PanelHtml(html: about.html, style: theme.textTheme.bodyLarge),
+          ),
+        ],
       ],
     );
   }

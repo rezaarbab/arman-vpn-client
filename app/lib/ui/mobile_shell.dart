@@ -7,6 +7,7 @@ import '../core/android_core.dart';
 import '../core/core_controller.dart';
 import '../l10n/app_localizations.dart';
 import 'about_page.dart';
+import 'ad_dialog.dart';
 import 'format.dart';
 import 'bypass_apps_page.dart';
 import 'logs_page.dart';
@@ -145,6 +146,16 @@ class _MobileShellState extends State<MobileShell> {
           child: Column(
             children: [
               ?widget.banner,
+              // The panel's advert. It sat in the computer's layout only, so a phone was never
+              // shown the thing the panel was sending it: this is the widget that decides, from the
+              // panel's own "after the tunnel is up" and its own count, whether to open the dialog.
+              ListenableBuilder(
+                listenable: core,
+                builder: (context, _) => AdGate(
+                  connected: core.status?.proxyOn == true,
+                  stand: _tab,
+                ),
+              ),
               Expanded(child: page),
             ],
           ),
