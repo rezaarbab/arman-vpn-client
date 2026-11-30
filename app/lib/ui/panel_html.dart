@@ -143,6 +143,10 @@ const _skip = {
 };
 
 List<_Piece> _read(String html, List<TapGestureRecognizer> held) {
+  // A page whose markup arrived escaped - pasted from something that escaped it, or saved twice -
+  // has no '<' for the scanner to find, and would otherwise be printed to the person as the code
+  // they wrote. Decoding it once and reading it again is what they meant to send.
+  if (!html.contains('<') && html.contains('&lt;')) html = _words(html);
   final out = <_Piece>[];
   var cur = _Piece();
   var bold = 0;
