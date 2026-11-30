@@ -422,6 +422,27 @@ class CoreService : VpnService() {
 
         data class Traffic(val up: Long, val down: Long, val upRate: Long, val downRate: Long)
 
+        /**
+         * The core this APK carries. Asked lazily and kept once it answers: the About page is opened
+         * on phones that never connected, and the library's own version call is the only honest
+         * source - the build's version is the shell's, not the engine's.
+         */
+        @Volatile
+        private var coreVersion = ""
+
+        private fun core(): String {
+            if (coreVersion.isNotEmpty()) return coreVersion
+            val said = runCatching {
+                Libv2ray.touch()
+                Libv2ray.checkVersionX()
+            }.getOrDefault("").trim()
+            // "Xray, version 26.7.5" is the shape this library answers with; the number is the fact.
+            val at = said.indexOf("version ")
+            val short = if (at >= 0) said.substring(at + 8).trim() else said
+            if (short.isNotEmpty()) coreVersion = short
+            return coreVersion
+        }
+
         /** Everything this app has carried, and this session's share of it. */
         fun totalMap(context: Context): Map<String, Any?> {
             val p = prefs(context)
@@ -601,6 +622,8 @@ class CoreService : VpnService() {
                     "down_rate" to t.downRate,
                 ),
                 "connect_pending" to false,
+                // the engine this APK ships, so the About page says something true instead of a dash
+                "version" to core(),
                 "connect_failure" to if (on) lastFailure else "",
                 // the panel's own switch over this whole app: the page says so
                 // rather than letting the button look like it failed

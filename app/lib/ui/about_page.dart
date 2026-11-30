@@ -7,7 +7,6 @@ import '../core/admin_api.dart';
 import '../core/core_controller.dart';
 import '../core/server_pass.dart';
 import '../l10n/app_localizations.dart';
-import '../platform.dart';
 import 'panel_html.dart';
 import 'widgets.dart';
 
@@ -89,34 +88,8 @@ class _AboutPageState extends State<AboutPage> {
               _Line(label: l.appVersionLabel, value: appVersion),
               const Divider(height: 24),
               _Line(label: l.coreVersionLabel, value: status?.version ?? '—'),
-              if (Platform.isAndroid) ...[
-                const Divider(height: 24),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            l.webDashboard,
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: 2),
-                          Text(l.webDashboardHint, style: muted),
-                        ],
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () => runShowingErrors(
-                        context,
-                        () async => openUrl('${await core.dashboardLink()}'),
-                      ),
-                      icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                      label: Text(l.webDashboardOpen),
-                    ),
-                  ],
-                ),
-              ],
+              // No web dashboard on a phone: this app has no core API to open, and the button was a
+              // promise the press could not keep.
               // The data folder: not on a phone, where it is the app's
               // private storage, which nobody can open.
               if (!Platform.isAndroid &&
