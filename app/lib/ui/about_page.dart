@@ -6,6 +6,7 @@ import 'package:webview_flutter/webview_flutter.dart' as wf;
 import '../app_info.dart';
 import '../core/admin_api.dart';
 import '../core/core_controller.dart';
+import '../core/server_pass.dart';
 import '../l10n/app_localizations.dart';
 import '../platform.dart';
 import 'widgets.dart';
@@ -35,12 +36,21 @@ class _AboutPageState extends State<AboutPage> {
   @override
   void initState() {
     super.initState();
-    // The Android web view only: the computer's copy uses a different plugin, and the panel's
-    // text is not worth a second renderer.
-    if (Platform.isAndroid) {
-      AdminApi.about().then((a) {
-        if (mounted) setState(() => _panel = a);
-      }).catchError((_) {});
+    if (Platform.isAndroid) _load();
+  }
+
+  /// The panel's text, once the app's own pass over the list has had its say.
+  ///
+  /// That pass is the exchange with the worker, and the text comes back inside it - so a page
+  /// opened a second after the app started would show the built-in copy and then change under the
+  /// person's feet. Waiting costs nothing once the pass is done, which is the usual case.
+  Future<void> _load() async {
+    try {
+      await serverPassDone;
+      final a = await AdminApi.about();
+      if (mounted) setState(() => _panel = a);
+    } catch (_) {
+      // no channel, no panel text: the app's own page is the answer
     }
   }
 
@@ -85,19 +95,47 @@ class _AboutPageState extends State<AboutPage> {
     final about = _panel;
     if (about != null && _view == null) _show(about);
     final view = _view;
+    // The panel wrote this page, so the page is its: the text fills the screen and keeps its own
+    // scroll, and the versions stay underneath, because "which copy is on this phone" is a fact
+    // about the phone and no one else's text replaces it.
+    if (about != null && view != null) {
+      return Padding(
+        padding: pagePadding(context),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Panel(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                child: wf.WebViewWidget(controller: view),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Panel(
+              child: Column(
+                children: [
+                  const AppLogo(size: 44),
+                  const SizedBox(height: 8),
+                  Text(l.appTitle, style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 10),
+                  _Line(label: l.appVersionLabel, value: appVersion),
+                  const Divider(height: 24),
+                  _Line(
+                    label: l.coreVersionLabel,
+                    value: status?.version ?? '—',
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return ListView(
       padding: pagePadding(context),
       children: [
         PageTitle(l.navAbout),
         const SizedBox(height: 20),
-        if (about != null && view != null) ...[
-          Panel(
-            // The text is the admin's and can be any length, so it keeps its own scroll rather
-            // than pushing the versions off a screen the app does not control.
-            child: SizedBox(height: 380, child: wf.WebViewWidget(controller: view)),
-          ),
-          const SizedBox(height: 16),
-        ],
         Panel(
           child: Column(
             children: [
