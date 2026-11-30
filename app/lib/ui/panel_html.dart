@@ -147,6 +147,7 @@ List<_Piece> _read(String html, List<TapGestureRecognizer> held) {
   // has no '<' for the scanner to find, and would otherwise be printed to the person as the code
   // they wrote. Decoding it once and reading it again is what they meant to send.
   if (!html.contains('<') && html.contains('&lt;')) html = _words(html);
+  html = _plain(html);
   final out = <_Piece>[];
   var cur = _Piece();
   var bold = 0;
@@ -268,6 +269,13 @@ List<_Piece> _read(String html, List<TapGestureRecognizer> held) {
   flush();
   return out;
 }
+
+/// A comment and a doctype are not words: the scanner only knows elements, so a page written with
+/// `<!DOCTYPE html>` and `<!-- ===== هدر ===== -->` would otherwise show its own notes to the person
+/// reading it, right above the text they meant to see.
+String _plain(String s) => s
+    .replaceAll(RegExp(r'<!--[\s\S]*?(?:-->|$)'), '')
+    .replaceAll(RegExp(r'<[!?][^>]*>?'), '');
 
 /// Entities a plain paragraph needs; the rest stays as the admin wrote it. Runs of spaces and the
 /// newlines the panel's own editor puts between tags collapse into one space, which is what HTML
