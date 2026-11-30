@@ -99,35 +99,48 @@ class _AboutPageState extends State<AboutPage> {
     // scroll, and the versions stay underneath, because "which copy is on this phone" is a fact
     // about the phone and no one else's text replaces it.
     if (about != null && view != null) {
+      // The height is worked out here rather than left to "fill what is left", because a web view is
+      // an Android surface and a surface is handed the size it must allocate: on a handset that
+      // measures this page before it knows its own box, "what is left" is not a number the buffer
+      // can be made from. Two bounds that are always real numbers, never zero, never infinite.
       return Padding(
         padding: pagePadding(context),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: Panel(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-                child: wf.WebViewWidget(controller: view),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Panel(
-              child: Column(
-                children: [
-                  const AppLogo(size: 44),
-                  const SizedBox(height: 8),
-                  Text(l.appTitle, style: theme.textTheme.titleMedium),
-                  const SizedBox(height: 10),
-                  _Line(label: l.appVersionLabel, value: appVersion),
-                  const Divider(height: 24),
-                  _Line(
-                    label: l.coreVersionLabel,
-                    value: status?.version ?? '—',
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final room = box.hasBoundedHeight
+                ? box.maxHeight
+                : MediaQuery.sizeOf(context).height;
+            final tall = (room - 200).clamp(200.0, 4000.0).toDouble();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: tall,
+                  child: Panel(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                    child: wf.WebViewWidget(controller: view),
                   ),
-                ],
-              ),
-            ),
-          ],
+                ),
+                const SizedBox(height: 16),
+                Panel(
+                  child: Column(
+                    children: [
+                      const AppLogo(size: 44),
+                      const SizedBox(height: 8),
+                      Text(l.appTitle, style: theme.textTheme.titleMedium),
+                      const SizedBox(height: 10),
+                      _Line(label: l.appVersionLabel, value: appVersion),
+                      const Divider(height: 24),
+                      _Line(
+                        label: l.coreVersionLabel,
+                        value: status?.version ?? '—',
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       );
     }
