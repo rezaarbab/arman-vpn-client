@@ -7,6 +7,7 @@ import '../app_settings.dart';
 import '../core/core_controller.dart';
 import '../core/ir_bridge.dart';
 import '../core/ir_servers.dart';
+import '../core/server_pass.dart';
 
 /// The server list, fed by our own store instead of Mozilla's locations: rows come from the
 /// native gate (category, name, note), grouped by category. A tap names the row the VPN dials;
@@ -22,53 +23,34 @@ class ServersPage extends StatefulWidget {
 }
 
 class _ServersPageState extends State<ServersPage> {
-  final _servers = IrServers();
   final _search = TextEditingController();
-  String? _picked;
   bool _alive = true;
   bool _sortPing = false;
   bool _busy = false;
   bool _searchOpen = false;
-  bool _pinging = false;
 
   /// The tunnel as the list shows it, refreshed once a second while the page
   /// is open; only a change redraws.
   Map<String, String> _live = const {};
   Timer? _ticker;
-  bool _flagging = false;
-
-  /// What this run knows - the measured delays, the countries, the last
-  /// sessions - kept between pages: opening the list again after a visit to
-  /// Settings must not blank the flags and the numbers until the reads come
-  /// back a few seconds later.
-  static final Map<String, int> _ping = <String, int>{};
-  static final Map<String, String> _stats = <String, String>{};
-  static final Map<String, String> _cc = <String, String>{};
-
-  /// Rows this run already asked about. A country is measured once per run:
-  /// a row that did not answer is not asked again every time the page opens.
-  static final _asked = <String>{};
-
-  /// Whether the list has already been asked for the worker's answer in this
-  /// run - the "first time only" choice needs the memory.
-  static bool _syncedOnce = false;
-
-  /// "CC|address" for the rows whose own server was identified.
-  static final Map<String, String> _srv = <String, String>{};
 
   /// Rows being identified right now.
   final _locating = <String>{};
 
-  /// The rows the user marked. Kept by the phone, so they are there on the
-  /// next start; the marked ones come first and can be pinged on their own.
-  static final _pins = <String>{};
+  /// The list, the delays, the countries and the marks belong to the run, not to this page: the
+  /// app fills them at its first frame, before anyone opens this list, and the page shows them.
+  void _repaint() {
+    if (_alive) setState(() {});
+  }
+
+  void _onRowsChanged() => _repaint();
 
   Future<void> _loadPins() async {
     try {
       final l = await IrRowsBridge.pins();
       if (!_alive) return;
       setState(() {
-        _pins
+        runPins
           ..clear()
           ..addAll(l);
       });
@@ -102,19 +84,19 @@ class _ServersPageState extends State<ServersPage> {
   }
 
   Future<void> _togglePin(String id) async {
-    final on = !_pins.contains(id);
+    final on = !runPins.contains(id);
     setState(() {
       if (on) {
-        _pins.add(id);
+        runPins.add(id);
       } else {
-        _pins.remove(id);
+        runPins.remove(id);
       }
     });
     try {
       final kept = await IrRowsBridge.pin(id, on);
       if (!_alive) return;
       setState(() {
-        _pins
+        runPins
           ..clear()
           ..addAll(kept);
       });
@@ -124,8 +106,8 @@ class _ServersPageState extends State<ServersPage> {
   /// Pings only the marked rows - the button that asks for them appears once
   /// there is something marked, and never when there is nothing to ask.
   Future<void> _pingPinned() => _pingAll(only: [
-        for (final r in _servers.rows)
-          if (_pins.contains(r.id)) r.id,
+        for (final r in runServers.rows)
+          if (runPins.contains(r.id)) r.id,
       ]);
 
   /// The flag's slot. An empty space reads as "still loading" forever, so both
@@ -133,7 +115,7 @@ class _ServersPageState extends State<ServersPage> {
   /// uses: the server that did not answer, and the one no country could be had
   /// from. A row nobody asked stays empty - that one really is still unknown.
   Widget _flagSlot(IrServer row, ThemeData theme) {
-    final cc = _cc[row.id];
+    final cc = runCc[row.id];
     if (_isDead(row.id)) {
       return _flagError(theme, 'This server did not answer - no country is shown');
     }
@@ -143,7 +125,7 @@ class _ServersPageState extends State<ServersPage> {
         child: SvgPicture.asset('assets/flags/$cc.svg', width: 40, height: 28),
       );
     }
-    if (!_asked.contains(row.id) && !_locating.contains(row.id)) {
+    if (!runAsked.contains(row.id) && !_locating.contains(row.id)) {
       return const SizedBox.shrink();
     }
     return _flagError(theme, 'No country could be had from this server');
@@ -177,8 +159,8 @@ class _ServersPageState extends State<ServersPage> {
       if (!_alive) return;
       setState(() {
         if (seen.isNotEmpty) {
-          _srv[id] = seen;
-          _cc[id] = seen.split('|').first.toLowerCase();
+          runSrv[id] = seen;
+          runCc[id] = seen.split('|').first.toLowerCase();
         }
         _locating.remove(id);
       });
@@ -191,7 +173,7 @@ class _ServersPageState extends State<ServersPage> {
   /// no reset button, which is what makes the button mean something.
   bool _hasTraffic(String id) {
     if (_live['id'] == id && _live['on'] == 'true') return true;
-    final s = _stats[id];
+    final s = runStats[id];
     if (s == null) return false;
     final p = s.split('|');
     if (p.length != 3) return false;
@@ -201,43 +183,19 @@ class _ServersPageState extends State<ServersPage> {
   @override
   void initState() {
     super.initState();
-    _servers.addListener(() { if (_alive) setState(() {}); });
-    // after the first frame: refresh notifies synchronously at its start, and setState during
+    runServers.addListener(_onRowsChanged);
+    rowMarks.addListener(_onRowsChanged);
+    // After the first frame: the pass notifies synchronously at its start, and setState during
     // initState is the exception the two widget tests hit.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_alive) return;
-      IrRowsBridge.picked().then((id) {
-        if (_alive && id.isNotEmpty) setState(() => _picked = id);
-      }, onError: (Object _) {});
-      // Opening the page reads the library; it does not ask the worker.
-      // The exchange happens when the list is pulled or Sync now is pressed,
-      // or when the library is still empty (nothing to read).
-      final cached = _loadCached();
-      _servers.load().then((_) async {
-        if (!_alive) return;
-        _loadStats();
-        if (_picked == null && _servers.rows.isNotEmpty) {
-          // a list nobody has chosen from yet dials its first row
-          final id = _servers.rows.first.id;
-          setState(() => _picked = id);
-          IrRowsBridge.pick(id).catchError((Object _) {});
-        }
-        await cached;
-        // The panel's commands over this list's own behaviour are read before
-        // anything is decided: they arrive with the sync and say whether the
-        // app may measure on its own.
-        await IrRowsBridge.adminFlags();
-        // how often opening the list asks the worker is the user's choice in
-        // General settings; the first time is the default because a fresh
-        // install has nothing to look at until something arrives
-        final mode = widget.settings.syncOnEntry;
-        if (mode == 2 || (mode == 1 && !_syncedOnce)) {
-          _syncedOnce = true;
-          unawaited(_update());
-        }
-        if (_autoFlags) _flagPass();
-        if (_autoPing && _ping.isEmpty) _pingAll();
-      });
+      // Opening the page does not ask the worker again if the app's own start pass is doing that
+      // right now; it joins it. What the pass fills - rows, countries, delays, the panel's text -
+      // is the run's, so the page paints from it as it arrives.
+      unawaited(
+        serverPass(widget.settings, alive: () => _alive)
+            .catchError((Object _) {}),
+      );
       _loadPings();
       _loadPins();
       _loadRemoved();
@@ -245,191 +203,75 @@ class _ServersPageState extends State<ServersPage> {
     });
   }
 
-  /// The countries the store does not have, three rows at a time. A country is
-  /// one short-lived core, so the old one-row-per-tick pass made the last row
-  /// wait behind every other row on the list.
-  Future<void> _flagPass({bool force = false}) async {
-    if (_flagging) return;
-    _flagging = true;
-    try {
-      var at = 0;
-      // the rows a person can actually see, not the whole store: a pass over
-      // hundreds of hosts is what made "update" feel like it never finished.
-      // The globe button in the bar is the one that asks for the long tail.
-      final ids = [for (final r in _servers.rows.take(60)) r.id];
-      while (at < ids.length) {
-        // A country is asked for with the tunnel up as well: the probe core has
-        // its own local port and this app's sockets are outside the VPN by
-        // choice, so the flags do not stop coming just because one is on.
-        if (!_alive) return;
-        final chunk = <String>[];
-        while (chunk.length < 3 && at < ids.length) {
-          final id = ids[at++];
-          if (_cc.containsKey(id) || _isDead(id)) continue;
-          if (!force && _asked.contains(id)) continue;
-          chunk.add(id);
-        }
-        if (chunk.isEmpty) continue;
-        _asked.addAll(chunk);
-        final got = await Future.wait([for (final id in chunk) IrRowsBridge.flag(id)]);
-        if (!_alive) return;
-        final add = <String, String>{};
-        for (var i = 0; i < chunk.length; i++) {
-          final cc = got[i];
-          if (cc.length == 2) add[chunk[i]] = cc.toLowerCase();
-        }
-        if (add.isNotEmpty) setState(() => _cc.addAll(add));
-      }
-    } catch (_) {
-      // a page without a flag is still a page of servers
-    } finally {
-      _flagging = false;
-    }
-  }
+  /// The countries the store does not have, three rows at a time: the shared pass, so the app's
+  /// start and this page measure the same way.
+  Future<void> _flagPass({bool force = false, int limit = 60}) => flagPass(
+    alive: () => _alive,
+    force: force,
+    limit: limit,
+  );
 
   /// A real connect timed in C, a few rows at a time so the list fills as it goes.
-  Future<void> _pingAll({List<String>? only}) async {
-    if (!_alive || _pinging) return;
-    setState(() => _pinging = true);
-    final ids = only ?? [for (final r in _servers.rows.take(48)) r.id];
-    for (var i = 0; i < ids.length; i += 12) {
-      if (!_alive) return;
-      // three calls at once, on the three probe threads; each does a few rows
-      final runs = <Future<Map<String, int>>>[];
-      final parts = <List<String>>[];
-      for (var k = 0; k < 3; k++) {
-        final start = i + k * 4;
-        if (start >= ids.length) break;
-        final end = start + 4 > ids.length ? ids.length : start + 4;
-        parts.add(ids.sublist(start, end));
-        runs.add(IrRowsBridge.ping(parts.last));
-      }
-      setState(() => _busyIds.addAll(parts.expand((p) => p)));
-      for (var j = 0; j < runs.length; j++) {
-        try {
-          final m = await runs[j];
-          if (!_alive) return;
-          setState(() => _ping.addAll(m));
-        } catch (_) {}
-        // the mark goes away as that group's number arrives, so the list fills
-        // row by row instead of all at once at the end
-        if (_alive) setState(() => _busyIds.removeAll(parts[j]));
-      }
-    }
-    // The ping round carried the country and the exit IP with it: read them
-    // out of the store so the flags arrive with the numbers, not after them.
-    if (_alive) _loadCached();
-    if (mounted) setState(() => _pinging = false);
-  }
-
-  /// Rows whose delay is being measured right now, so the number that is on
-  /// its way shows as on its way.
-  final _busyIds = <String>{};
+  Future<void> _pingAll({List<String>? only}) => pingPass(
+    alive: () => _alive,
+    only: only,
+  );
 
   /// One row's delay, asked by its own button. The same round trip carries the
   /// country and the exit address, so this fills the flag too.
   Future<void> _pingOne(String id) async {
-    if (!_alive || _busyIds.contains(id)) return;
-    setState(() => _busyIds.add(id));
+    if (!_alive || runBusy.contains(id)) return;
+    runBusy.add(id);
+    _repaint();
     try {
       final m = await IrRowsBridge.ping([id]);
-      if (_alive) setState(() => _ping.addAll(m));
+      runPing.addAll(m);
       await _loadCached();
     } catch (_) {
     } finally {
-      if (_alive) setState(() => _busyIds.remove(id));
+      runBusy.remove(id);
+      _repaint();
     }
   }
 
-  /// The button: ask the worker now, keep everything else as it was.
+  /// The button: ask the worker now, keep everything else as it was. "Now" is a request, not a
+  /// background pass, so it is not swallowed by one that happens to be running.
   Future<void> _update() async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      await _servers.refresh();
-      if (!_alive) return;
-      _loadStats();
-      _loadCached().then((_) {
-        // the panel's commands still decide: refreshing the list is the
-        // person's request, measuring it afterwards is the app's own
-        if (_autoFlags) _flagPass();
-        // and the pings too: the rows a sync just delivered are the ones with no
-        // number beside them, so waiting for the next visit is why "auto ping is on
-        // but nothing measured until I left the page and came back" happened
-        if (_autoPing) _pingAll();
-      });
+      await serverPass(
+        widget.settings,
+        alive: () => _alive,
+            now: true,
+      ).catchError((Object _) {});
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_alive) setState(() => _busy = false);
     }
   }
 
-  Future<void> _loadPings() async {
-    try {
-      final m = await IrRowsBridge.pingsAll();
-      // what a ping round already measured for this visit wins over the store
-      if (_alive && m.isNotEmpty) {
-        setState(() {
-          for (final e in m.entries) {
-            _ping.putIfAbsent(e.key, () => e.value);
-          }
-        });
-      }
-    } catch (_) {}
-  }
+  Future<void> _loadPings() => loadStoredPings();
 
   /// What an earlier visit already learned: flags and sessions show at once,
   /// before a single probe runs.
-  Future<void> _loadCached() async {
-    try {
-      final f = await IrRowsBridge.flagsAll();
-      final st = await IrRowsBridge.statsAll();
-      if (!_alive) return;
-      setState(() {
-        for (final e in f.entries) { _cc[e.key] = e.value.toLowerCase(); }
-        if (st.isNotEmpty) _stats.addAll(st);
-      });
-    } catch (_) {}
-  }
+  Future<void> _loadCached() => loadCachedMarks();
+
+  /// Each row's last session, so the line is there before anything connects.
+  Future<void> _loadStats() => loadStats();
 
   /// Measured, and it answered nothing. -2 is something else entirely - nothing
   /// could be measured, usually because a second core would not start beside the
   /// tunnel - and calling that dead is how a whole list ended up "removed".
-  bool _isDead(String id) => _ping[id] == -1;
-
-  /// Whether the app may run the automatic pass itself. The panel's two commands
-  /// for it - on start, and for the servers this run has never seen - both have
-  /// to allow it, and a worker that says nothing ("a") leaves the choice with the
-  /// user's own switch. A button the person presses is never gated: these
-  /// commands are about what the app does on its own.
-  bool get _autoFlags => _allowed(
-    IrRowsBridge.adminFlag(IrRowsBridge.adminFlagStart),
-    widget.settings.autoFlags,
-  ) &&
-      _allowed(
-        IrRowsBridge.adminFlag(IrRowsBridge.adminFlagNew),
-        widget.settings.autoFlags,
-      );
-
-  bool get _autoPing => _allowed(
-    IrRowsBridge.adminFlag(IrRowsBridge.adminPingStart),
-    widget.settings.autoPing,
-  ) &&
-      _allowed(
-        IrRowsBridge.adminFlag(IrRowsBridge.adminPingNew),
-        widget.settings.autoPing,
-      );
-
-  static bool _allowed(String adm, bool user) =>
-      adm == '1' || (adm != '0' && user);
+  bool _isDead(String id) => runPing[id] == -1;
 
   /// A row nobody pinged is not dead, only unknown.
-  bool _isUnknown(String id) => !_ping.containsKey(id) || _ping[id] == -2;
+  bool _isUnknown(String id) => !runPing.containsKey(id) || runPing[id] == -2;
 
   /// The row's own line: what the panel calls it, and after the "|" the
   /// address that an identify round found for it.
   String _noteLine(IrServer row) {
     final base = row.note.isEmpty ? row.id : row.note;
-    final seen = _srv[row.id];
+    final seen = runSrv[row.id];
     if (seen == null) return base;
     final at = seen.indexOf('|');
     return at < 0 ? base : '$base · ${seen.substring(at + 1)}';
@@ -438,7 +280,7 @@ class _ServersPageState extends State<ServersPage> {
   /// The rows this run measured and that did not answer. A row nobody pinged
   /// is not dead, only unknown, so it is never in this list.
   List<String> get _dead => [
-        for (final r in _servers.rows)
+        for (final r in runServers.rows)
           if (_isDead(r.id)) r.id,
       ];
 
@@ -470,32 +312,22 @@ class _ServersPageState extends State<ServersPage> {
       ),
     );
     if (ok != true || !_alive) return;
-    final did = await _servers.dropAll(ids);
+    final did = await runServers.dropAll(ids);
     if (!_alive) return;
     // The phone can refuse (a removal that would leave nothing). Then the list
     // must keep showing the servers it still has, not pretend they went.
     if (!did) return;
     setState(() {
       for (final id in ids) {
-        _ping.remove(id);
-        _cc.remove(id);
-        _stats.remove(id);
-        _asked.remove(id);
-        _srv.remove(id);
+        runPing.remove(id);
+        runCc.remove(id);
+        runStats.remove(id);
+        runAsked.remove(id);
+        runSrv.remove(id);
       }
     });
     // so the bar learns there is now something to bring back
     _loadRemoved();
-  }
-
-  /// Each row's last session, so the line is there before anything connects.
-  Future<void> _loadStats() async {
-    final ids = [for (final r in _servers.rows.take(400)) r.id];
-    if (ids.isEmpty || !_alive) return;
-    try {
-      final m = await IrRowsBridge.stats(ids);
-      if (_alive && m.isNotEmpty) setState(() => _stats.addAll(m));
-    } catch (_) {}
   }
 
   Future<void> _pollLive() async {
@@ -521,7 +353,7 @@ class _ServersPageState extends State<ServersPage> {
           '↑ ${_bytes(int.tryParse(_live['up'] ?? '') ?? 0)} · '
           '↓ ${_bytes(int.tryParse(_live['down'] ?? '') ?? 0)}';
     }
-    final s = _stats[id];
+    final s = runStats[id];
     if (s == null) return null;
     final p = s.split('|');
     if (p.length != 3) return null;
@@ -558,7 +390,10 @@ class _ServersPageState extends State<ServersPage> {
     _alive = false;
     _ticker?.cancel();
     _search.dispose();
-    _servers.dispose();
+    // The list belongs to the run, not to this page: the app read it before the page opened,
+    // and the next visit reads it again.
+    runServers.removeListener(_onRowsChanged);
+    rowMarks.removeListener(_onRowsChanged);
     super.dispose();
   }
 
@@ -567,8 +402,8 @@ class _ServersPageState extends State<ServersPage> {
     final theme = Theme.of(context);
     final q = _search.text.trim().toLowerCase();
     final groups = <String, List<IrServer>>{};
-    for (final r in _servers.rows) {
-      final cc = (_cc[r.id] ?? '').toLowerCase();
+    for (final r in runServers.rows) {
+      final cc = (runCc[r.id] ?? '').toLowerCase();
       final country = cc.isEmpty ? '' : (_countryNames[cc] ?? '').toLowerCase();
       if (q.isNotEmpty &&
           !r.name.toLowerCase().contains(q) &&
@@ -581,9 +416,9 @@ class _ServersPageState extends State<ServersPage> {
     // One comparison, in one pass: the marked rows lead, and within them the
     // order the user asked for. Sorting twice with Dart's unstable sort would
     // let the second pass undo the first.
-    int pinKey(IrServer r) => _pins.contains(r.id) ? 0 : 1;
+    int pinKey(IrServer r) => runPins.contains(r.id) ? 0 : 1;
     int pingKey(IrServer r) =>
-        _ping[r.id] == null || _ping[r.id]! < 10 ? 1 << 30 : _ping[r.id]!;
+        runPing[r.id] == null || runPing[r.id]! < 10 ? 1 << 30 : runPing[r.id]!;
     for (final e in groups.values) {
       e.sort((a, b) {
         final p = pinKey(a).compareTo(pinKey(b));
@@ -593,7 +428,7 @@ class _ServersPageState extends State<ServersPage> {
     }
     // The reset buttons appear where there is something to reset: a row that
     // carried nothing does not need a button that would do nothing.
-    final anyTraffic = _live['on'] == 'true' || _stats.keys.any(_hasTraffic);
+    final anyTraffic = _live['on'] == 'true' || runStats.keys.any(_hasTraffic);
 
     // The row layout spends 34dp on a strip of names and gives the rest of the
     // screen to one category: ten headings stacked under each other is ten
@@ -620,7 +455,7 @@ class _ServersPageState extends State<ServersPage> {
     return Scaffold(
       body: RefreshIndicator(
       key: const Key('ir-servers'),
-      onRefresh: _servers.refresh,
+      onRefresh: runServers.refresh,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
         children: [
@@ -656,7 +491,7 @@ class _ServersPageState extends State<ServersPage> {
                 ),
                 btn(
                   'Ping all',
-                  _pinging
+                  runPinging
                       ? const SizedBox(
                           width: 14,
                           height: 14,
@@ -665,7 +500,7 @@ class _ServersPageState extends State<ServersPage> {
                       : const Icon(Icons.bolt_rounded),
                   _pingAll,
                 ),
-                if (_pins.isNotEmpty)
+                if (runPins.isNotEmpty)
                   btn(
                     'Ping the marked servers',
                     const Icon(Icons.push_pin_rounded),
@@ -713,41 +548,41 @@ class _ServersPageState extends State<ServersPage> {
                     () async {
                       await IrRowsBridge.statsResetAll();
                       if (!_alive) return;
-                      setState(_stats.clear);
+                      setState(runStats.clear);
                     },
                   ),
                 const Spacer(),
-                if (_servers.loading)
+                if (runServers.loading)
                   const SizedBox(
                     width: 14,
                     height: 14,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                 const SizedBox(width: 6),
-                Text('${_servers.rows.length}',
+                Text('${runServers.rows.length}',
                     style: theme.textTheme.labelMedium
                         ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
               ],
             ],
           ),
-          if (_servers.error != null) ...[
+          if (runServers.error != null) ...[
             const SizedBox(height: 8),
-            Text(_servers.error!, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error)),
+            Text(runServers.error!, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error)),
           ],
-          if (_servers.rows.isEmpty && !_servers.loading) ...[
+          if (runServers.rows.isEmpty && !runServers.loading) ...[
             const SizedBox(height: 24),
             Text('No servers yet', style: theme.textTheme.bodyMedium),
             // An empty store has two very different reasons; the page names
             // which one, so the next step is not a guess.
-            if (_servers.gateNote.isNotEmpty && _servers.gateNote != 'sec ok')
+            if (runServers.gateNote.isNotEmpty && runServers.gateNote != 'sec ok')
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
-                  _servers.gateNote,
+                  runServers.gateNote,
                   style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
                 ),
               ),
-            TextButton(onPressed: _servers.refresh, child: const Text('Sync now')),
+            TextButton(onPressed: runServers.refresh, child: const Text('Sync now')),
           ],
           if (horizontal && keys.length > 1)
             SizedBox(
@@ -817,7 +652,7 @@ class _ServersPageState extends State<ServersPage> {
                       const BoxConstraints.tightFor(width: 28, height: 28),
                   iconSize: 16,
                   icon: Icon(
-                    entry.value.any((r) => _busyIds.contains(r.id))
+                    entry.value.any((r) => runBusy.contains(r.id))
                         ? Icons.hourglass_top_rounded
                         : Icons.bolt_rounded,
                     color: theme.colorScheme.onSurfaceVariant,
@@ -866,7 +701,7 @@ class _ServersPageState extends State<ServersPage> {
                               // The mark: it keeps this row at the top of its
                               // group and lets the bar ping the marked ones.
                               IconButton(
-                                tooltip: _pins.contains(row.id)
+                                tooltip: runPins.contains(row.id)
                                     ? 'Unmark this server'
                                     : 'Mark this server',
                                 visualDensity: VisualDensity.compact,
@@ -875,10 +710,10 @@ class _ServersPageState extends State<ServersPage> {
                                     width: 26, height: 26),
                                 iconSize: 15,
                                 icon: Icon(
-                                  _pins.contains(row.id)
+                                  runPins.contains(row.id)
                                       ? Icons.push_pin_rounded
                                       : Icons.push_pin_outlined,
-                                  color: _pins.contains(row.id)
+                                  color: runPins.contains(row.id)
                                       ? theme.colorScheme.primary
                                       : theme.colorScheme.onSurfaceVariant,
                                 ),
@@ -915,7 +750,7 @@ class _ServersPageState extends State<ServersPage> {
                                   onPressed: () async {
                                     await IrRowsBridge.statReset(row.id);
                                     if (!_alive) return;
-                                    setState(() => _stats.remove(row.id));
+                                    setState(() => runStats.remove(row.id));
                                   },
                                 ),
                               // Every row can go by hand, not only a dead one:
@@ -950,13 +785,13 @@ class _ServersPageState extends State<ServersPage> {
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (_busyIds.contains(row.id))
+                          if (runBusy.contains(row.id))
                             const SizedBox(
                               width: 14,
                               height: 14,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          else if (_ping[row.id] case final ms? when ms != -2)
+                          else if (runPing[row.id] case final ms? when ms != -2)
                             Tooltip(
                               message: 'Ping this server again',
                               child: InkWell(
@@ -976,11 +811,12 @@ class _ServersPageState extends State<ServersPage> {
                                   color: theme.colorScheme.onSurfaceVariant),
                               onPressed: () => _pingOne(row.id),
                             ),
-                          if (_picked == row.id) const Icon(Icons.check),
+                          if (runPicked == row.id) const Icon(Icons.check),
                         ],
                       ),
                       onTap: () {
-                        setState(() => _picked = row.id);
+                        runPicked = row.id;
+                        _repaint();
                         IrRowsBridge.pick(row.id).catchError((Object _) {});
                       },
                       // Held down: this row leaves the list and the stored copy.

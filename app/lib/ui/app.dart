@@ -8,6 +8,7 @@ import '../core/android_core.dart';
 import '../core/core_api.dart';
 import '../core/core_controller.dart';
 import '../core/models.dart';
+import '../core/server_pass.dart';
 import '../l10n/app_localizations.dart';
 import 'about_page.dart';
 import 'ad_dialog.dart';
@@ -153,7 +154,21 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     AndroidCore.homeRequests.addListener(_openHome);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _showAdmin());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _start());
+  }
+
+  /// The list first, then what the panel had to say about this handset.
+  ///
+  /// The pass belongs to the app, not to the server page: the phone opens on Home, and everything
+  /// the panel delivers - the About page's text, the advert, the popup, the countries and the
+  /// delays - arrives inside that one exchange. Reading the messages before it ran meant a fresh
+  /// install was told there was nothing to say, and a person who never walked into the server list
+  /// never got the panel's pages at all.
+  Future<void> _start() async {
+    if (Platform.isAndroid) {
+      await serverPass(widget.settings, alive: () => mounted).catchError((Object _) {});
+    }
+    await _showAdmin();
   }
 
   /// The update order first - it outranks a message - then the popup.
