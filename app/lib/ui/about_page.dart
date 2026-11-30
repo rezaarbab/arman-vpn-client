@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:webview_flutter/webview_flutter.dart' as wf;
 
 import '../app_info.dart';
 import '../core/admin_api.dart';
@@ -9,6 +8,7 @@ import '../core/core_controller.dart';
 import '../core/server_pass.dart';
 import '../l10n/app_localizations.dart';
 import '../platform.dart';
+import 'panel_html.dart';
 import 'widgets.dart';
 
 /// The versions, the places the app's files are, and whatever the panel wants said here.
@@ -18,8 +18,8 @@ import 'widgets.dart';
 /// project's - which could have handed a user someone else's file as "the new
 /// version". The build's own commit is in the log page instead.
 ///
-/// The panel's text arrives as HTML and is rendered with JavaScript off, exactly like the
-/// advert: the admin is allowed to say something on this page, not to run code on the phone.
+/// The panel's text arrives as HTML and is drawn by [PanelHtml]: the admin is allowed to say
+/// something on this page, not to run code on the phone, and not to bring a browser onto it either.
 class AboutPage extends StatefulWidget {
   const AboutPage({super.key, required this.core});
 
@@ -30,7 +30,6 @@ class AboutPage extends StatefulWidget {
 }
 
 class _AboutPageState extends State<AboutPage> {
-  wf.WebViewController? _view;
   AdminAbout? _panel;
 
   @override
@@ -54,35 +53,6 @@ class _AboutPageState extends State<AboutPage> {
     }
   }
 
-  /// The admin's HTML inside a page that matches the app, so a plain paragraph does not arrive
-  /// black-on-black in a dark theme, and Persian arrives right-aligned by itself.
-  String _page(String body) =>
-      '<!doctype html><html dir="auto"><head><meta charset="utf-8">'
-      '<meta name="viewport" content="width=device-width,initial-scale=1">'
-      '<style>body{margin:0;padding:2px;font:15px/1.7 system-ui,sans-serif;'
-      '-webkit-text-size-adjust:100%;word-break:break-word}'
-      'img{max-width:100%;height:auto;border-radius:8px}'
-      'h1,h2,h3{line-height:1.4;margin:14px 0 6px}'
-      'a{color:#2f6fdb}</style></head><body>$body</body></html>';
-
-  void _show(AdminAbout about) {
-    if (_view != null) return;
-    _view = wf.WebViewController()
-      ..setJavaScriptMode(wf.JavaScriptMode.disabled)
-      ..setBackgroundColor(Colors.transparent)
-      ..setNavigationDelegate(
-        wf.NavigationDelegate(
-          onNavigationRequest: (req) {
-            final scheme = Uri.tryParse(req.url)?.scheme ?? '';
-            // A link belongs to the browser, not to this page.
-            if (scheme == 'http' || scheme == 'https') openUrl(req.url);
-            return wf.NavigationDecision.prevent;
-          },
-        ),
-      )
-      ..loadHtmlString(_page(about.html), baseUrl: null);
-  }
-
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
@@ -93,62 +63,20 @@ class _AboutPageState extends State<AboutPage> {
       color: theme.colorScheme.onSurfaceVariant,
     );
     final about = _panel;
-    if (about != null && _view == null) _show(about);
-    final view = _view;
-    // The panel wrote this page, so the page is its: the text fills the screen and keeps its own
-    // scroll, and the versions stay underneath, because "which copy is on this phone" is a fact
-    // about the phone and no one else's text replaces it.
-    if (about != null && view != null) {
-      // The height is worked out here rather than left to "fill what is left", because a web view is
-      // an Android surface and a surface is handed the size it must allocate: on a handset that
-      // measures this page before it knows its own box, "what is left" is not a number the buffer
-      // can be made from. Two bounds that are always real numbers, never zero, never infinite.
-      return Padding(
-        padding: pagePadding(context),
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final room = box.hasBoundedHeight
-                ? box.maxHeight
-                : MediaQuery.sizeOf(context).height;
-            final tall = (room - 200).clamp(200.0, 4000.0).toDouble();
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  height: tall,
-                  child: Panel(
-                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-                    child: wf.WebViewWidget(controller: view),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Panel(
-                  child: Column(
-                    children: [
-                      const AppLogo(size: 44),
-                      const SizedBox(height: 8),
-                      Text(l.appTitle, style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 10),
-                      _Line(label: l.appVersionLabel, value: appVersion),
-                      const Divider(height: 24),
-                      _Line(
-                        label: l.coreVersionLabel,
-                        value: status?.version ?? '—',
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
-      );
-    }
+    // The panel wrote this page, so its text leads and scrolls as the page itself. The two version
+    // lines stay underneath: "which copy is on this phone" is a fact about the phone, and no
+    // delivered text replaces it.
     return ListView(
       padding: pagePadding(context),
       children: [
-        PageTitle(l.navAbout),
-        const SizedBox(height: 20),
+        if (about == null) PageTitle(l.navAbout),
+        if (about != null) ...[
+          Panel(
+            child: PanelHtml(html: about.html, style: theme.textTheme.bodyLarge),
+          ),
+          const SizedBox(height: 16),
+        ] else
+          const SizedBox(height: 20),
         Panel(
           child: Column(
             children: [

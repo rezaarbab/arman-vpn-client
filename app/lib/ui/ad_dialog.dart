@@ -2,18 +2,17 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:webview_flutter/webview_flutter.dart' as wf;
 
 import '../core/admin_api.dart';
-import '../core/android_core.dart';
+import 'panel_html.dart';
 
 /// The panel's advert, shown the way the panel described it: its HTML, its
 /// seconds before the close button frees itself, and - if it asked for that -
 /// only while the tunnel is up.
 ///
-/// JavaScript is off. An advert is allowed to say something and to hand a link
-/// to the browser; it is not allowed to run code on someone's phone, and the
-/// panel's HTML is whoever the admin pasted it from.
+/// The HTML is drawn by the app, not by a browser: an advert is allowed to say something and to
+/// hand a link to the browser, not to run code on someone's phone, and not to bring a web view -
+/// with its own surface - onto a screen the person is trying to use.
 class AdminAdDialog extends StatefulWidget {
   const AdminAdDialog({super.key, required this.ad});
 
@@ -24,7 +23,6 @@ class AdminAdDialog extends StatefulWidget {
 }
 
 class _AdminAdDialogState extends State<AdminAdDialog> {
-  wf.WebViewController? _view;
   Timer? _tick;
   int _left = 0;
 
@@ -41,34 +39,7 @@ class _AdminAdDialogState extends State<AdminAdDialog> {
         });
       });
     }
-    // The page is loaded as data, never as a URL: nothing is fetched from a
-    // server the person holding the phone did not choose.
-    final v = wf.WebViewController()
-      ..setJavaScriptMode(wf.JavaScriptMode.disabled)
-      ..setBackgroundColor(Colors.transparent)
-      ..setNavigationDelegate(
-        wf.NavigationDelegate(
-          onNavigationRequest: (req) {
-            final scheme = Uri.tryParse(req.url)?.scheme ?? '';
-            // The link belongs to the browser, not to this dialog: an advert
-            // that keeps a phone inside itself is not a message, it is a cage.
-            if (scheme == 'http' || scheme == 'https') AndroidCore.openUrl(req.url);
-            return wf.NavigationDecision.prevent;
-          },
-        ),
-      )
-      ..loadHtmlString(_page(widget.ad.html), baseUrl: null);
-    _view = v;
   }
-
-  /// The admin's HTML inside a page that matches the app, so a plain paragraph
-  /// does not arrive black-on-black in a dark theme.
-  String _page(String body) => '<!doctype html><html><head><meta charset="utf-8">'
-      '<meta name="viewport" content="width=device-width,initial-scale=1">'
-      '<style>body{margin:0;padding:2px;font:15px/1.7 system-ui,sans-serif;'
-      '-webkit-text-size-adjust:100%;word-break:break-word}'
-      'img{max-width:100%;height:auto;border-radius:8px}'
-      'a{color:#2f6fdb}</style></head><body>$body</body></html>';
 
   @override
   void dispose() {
@@ -78,15 +49,12 @@ class _AdminAdDialogState extends State<AdminAdDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final view = _view;
     return AlertDialog(
       contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       content: SizedBox(
         width: 420,
         height: 360,
-        child: view == null
-            ? const Center(child: CircularProgressIndicator())
-            : wf.WebViewWidget(controller: view),
+        child: SingleChildScrollView(child: PanelHtml(html: widget.ad.html)),
       ),
       actions: [
         TextButton(
