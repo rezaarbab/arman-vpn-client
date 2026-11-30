@@ -10,9 +10,11 @@ import '../platform.dart';
 /// Android 9 on an x86 image - opening the page that holds one aborted inside the system's own
 /// buffer allocator, with no frame of ours in the trace and nothing the app could catch.
 ///
-/// A browser is not needed for what the panel is allowed to write. The tags below are drawn as text
-/// in the app's own theme, and a link still leaves for the browser when it is tapped. What the admin
-/// cannot do is run anything, because there is no engine here to run it with.
+/// A page still has to look like a page, so this draws the markup itself: the tree of elements, the
+/// stylesheet read for the classes and tags it styles, boxes with their background, radius, padding
+/// and margin, text with its colour, size, weight, alignment and direction, images over https, and
+/// links that leave for the browser. What it cannot do is run anything - there is no engine here to
+/// run it with, which is a stronger promise than a browser told not to.
 class PanelHtml extends StatefulWidget {
   const PanelHtml({super.key, required this.html, this.style, this.linkColor});
 
@@ -28,102 +30,478 @@ class PanelHtml extends StatefulWidget {
 }
 
 class _PanelHtmlState extends State<PanelHtml> {
-  /// The tap handles behind the links. They belong to the parsed text rather than to one build: a
-  /// recognizer made inside `build` is a new leak every frame the page is on screen.
+  /// The tap handles behind the links, kept so they can be freed: a recognizer left behind by a
+  /// replaced widget is a small leak that grows for as long as the page is open.
   final List<TapGestureRecognizer> _held = [];
-  late final List<_Piece> _pieces = _read(widget.html, _held);
+  late final _Doc _doc = _Doc(widget.html);
 
   @override
   void dispose() {
+    _free();
+    super.dispose();
+  }
+
+  void _free() {
     for (final r in _held) {
       r.dispose();
     }
     _held.clear();
-    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final base = widget.style ?? theme.textTheme.bodyMedium ?? const TextStyle();
-    final out = <Widget>[];
-    for (final p in _pieces) {
-      if (p.rule) {
-        out.add(Divider(color: theme.dividerColor, height: 24));
-        continue;
-      }
-      if (p.spans.every((s) => s.text.trim().isEmpty)) continue;
-      final heading = p.level > 0;
-      final size = p.size ?? (heading ? 24.0 - p.level * 2.0 : base.fontSize);
-      out.add(Padding(
-        padding: EdgeInsets.only(top: out.isEmpty ? 0 : (heading ? 18 : 8)),
-        child: Text.rich(
-          TextSpan(
-            children: [
-              for (final s in p.spans)
-                TextSpan(
-                  text: s.text,
-                  style: base.copyWith(
-                    fontSize: size,
-                    color: s.link != null
-                        ? (widget.linkColor ?? theme.colorScheme.primary)
-                        : (s.color ?? p.color ?? base.color),
-                    fontWeight: s.bold || heading ? FontWeight.w700 : base.fontWeight,
-                    fontStyle: s.italic ? FontStyle.italic : FontStyle.normal,
-                    decoration: s.link != null || s.underline
-                        ? TextDecoration.underline
-                        : null,
-                  ),
-                  recognizer: s.tap,
-                ),
-            ],
-          ),
-          textAlign: p.align,
-          textDirection: p.rtl ? TextDirection.rtl : null,
-        ),
-      ));
-    }
-    if (out.isEmpty) return const SizedBox.shrink();
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: out);
+    _free();
+    final page = _Draw(
+      theme: theme,
+      held: _held,
+      doc: _doc,
+      linkColor: widget.linkColor,
+      start: _Text(
+        color: base.color ?? theme.colorScheme.onSurface,
+        size: base.fontSize ?? 15,
+        weight: base.fontWeight,
+        rtl: Directionality.of(context) == TextDirection.rtl,
+      ),
+    );
+    final body = page.blocks(_doc.root, page.ground);
+    if (body.isEmpty) return const SizedBox.shrink();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: body);
   }
 }
 
-/// One paragraph of the admin's page: how it sits, and the runs of text inside it.
-class _Piece {
-  _Piece({this.level = 0, this.align = TextAlign.start, this.rtl = false, this.rule = false});
+/// ---------------------------------------------------------------------------
+/// The document: a tree of elements, and the rules a `<style>` block carried
+/// ---------------------------------------------------------------------------
 
-  /// 0 for a paragraph, 1 for h1, 2 for h2, 3 for h3; a rule is an `<hr>`.
-  final int level;
-  final bool rule;
-  final TextAlign align;
-  final bool rtl;
-  Color? color;
-  double? size;
-  final List<_Run> spans = [];
+class _El {
+  _El(this.tag, this.attrs);
+
+  final String tag;
+  final Map<String, String> attrs;
+  final List<_El> kids = [];
+  String? text;
+
+  bool get isText => text != null;
+
+  List<String> get classes =>
+      (attrs['class'] ?? '').split(RegExp(r'\s+')).where((c) => c.isNotEmpty).toList();
 }
 
-class _Run {
-  _Run(
-    this.text, {
-    this.bold = false,
+class _Rule {
+  _Rule(this.tag, this.classes, this.props);
+
+  /// null when the selector named only classes.
+  final String? tag;
+  final List<String> classes;
+  final Map<String, String> props;
+
+  bool matches(_El e) {
+    if (tag == null && classes.isEmpty) return false;
+    if (tag != null && tag != e.tag) return false;
+    if (classes.isEmpty) return true;
+    final have = e.classes;
+    return classes.every(have.contains);
+  }
+}
+
+class _Doc {
+  _Doc(String src) {
+    var s = _strip(src);
+    // A page whose markup arrived escaped - pasted from something that escaped it, or saved twice -
+    // has no '<' for the scanner to find, and would otherwise be printed as the code it is.
+    if (!s.contains('<') && s.contains('&lt;')) s = _strip(_words(s));
+    s = _takeStyles(s, rules, page);
+    s = _dropUnrendered(s);
+    _build(s);
+  }
+
+  final _El root = _El('root', const {});
+  final List<_Rule> rules = [];
+
+  /// What `body`, `html` or `*` asked for: the page's own ground, not any one element's.
+  final Map<String, String> page = {};
+
+  void _build(String s) {
+    final stack = <_El>[root];
+    var at = 0;
+    for (final m in _tag.allMatches(s)) {
+      if (m.start > at) _say(stack.last, s.substring(at, m.start));
+      at = m.end;
+      final closing = m.group(1) == '/';
+      final name = m.group(2)!.toLowerCase();
+      if (closing) {
+        // The nearest open element of that name: a page with an unclosed <div> must still end up
+        // with the shape the admin meant, not swallow the rest of the document.
+        for (var i = stack.length - 1; i > 0; i--) {
+          if (stack[i].tag == name) {
+            stack.removeRange(i, stack.length);
+            break;
+          }
+        }
+        continue;
+      }
+      final el = _El(name, _attrs(m.group(3) ?? ''));
+      stack.last.kids.add(el);
+      if (!_void.contains(name)) stack.add(el);
+    }
+    if (at < s.length) _say(stack.last, s.substring(at));
+  }
+
+  void _say(_El into, String raw) {
+    final t = _words(raw);
+    if (t.isEmpty) return;
+    into.kids.add(_El('#text', const {})..text = t);
+  }
+}
+
+/// ---------------------------------------------------------------------------
+/// What a piece of the page looks like
+/// ---------------------------------------------------------------------------
+
+class _Text {
+  const _Text({
+    this.color,
+    this.size,
+    this.weight,
     this.italic = false,
     this.underline = false,
-    this.color,
-    this.link,
-    this.tap,
+    this.align,
+    this.rtl = false,
+    this.opacity,
+    this.height,
   });
 
-  final String text;
-  final bool bold;
+  final Color? color;
+  final double? size;
+  final FontWeight? weight;
   final bool italic;
   final bool underline;
-  final Color? color;
-  final String? link;
-  final TapGestureRecognizer? tap;
+  final TextAlign? align;
+  final bool rtl;
+  final double? opacity;
+  final double? height;
+
+  Color? get ink =>
+      color == null || opacity == null ? color : color!.withValues(alpha: color!.a * opacity!);
+
+  TextStyle style() => TextStyle(
+        color: ink,
+        fontSize: size,
+        fontWeight: weight,
+        fontStyle: italic ? FontStyle.italic : FontStyle.normal,
+        decoration: underline ? TextDecoration.underline : null,
+        height: height,
+      );
+
+  _Text css(Map<String, String> p) => p.isEmpty
+      ? this
+      : _Text(
+          color: _color(p['color']) ?? color,
+          size: _px(p['font-size']) ?? size,
+          weight: _weight(p['font-weight']) ?? weight,
+          italic: p.containsKey('font-style') ? p['font-style'] == 'italic' : italic,
+          underline: p.containsKey('text-decoration')
+              ? (p['text-decoration'] ?? '').contains('underline')
+              : underline,
+          align: _align(p['text-align']) ?? align,
+          rtl: p.containsKey('direction') ? p['direction'] == 'rtl' : rtl,
+          opacity: _num(p['opacity']) ?? opacity,
+          height: _num(p['line-height']) ?? height,
+        );
 }
 
-/// A tag, its name, whether it closes, and its attributes - with quoted values kept whole, because a
-/// style is full of characters that would otherwise end the match.
+class _Box {
+  const _Box({this.bg, this.radius, this.pad, this.margin, this.border, this.borderColor});
+
+  final Color? bg;
+  final double? radius;
+  final EdgeInsets? pad;
+  final EdgeInsets? margin;
+  final double? border;
+  final Color? borderColor;
+
+  bool get drawn => bg != null || radius != null || border != null;
+
+  _Box css(Map<String, String> p) => p.isEmpty
+      ? this
+      : _Box(
+          bg: _color(p['background-color']) ?? _color(p['background']) ?? bg,
+          radius: _px(p['border-radius']) ?? radius,
+          pad: _edges(p['padding']) ?? pad,
+          margin: _edges(p['margin']) ?? margin,
+          border: _borderWidth(p['border']) ?? border,
+          borderColor: _borderColor(p['border']) ?? borderColor,
+        );
+}
+
+class _Look {
+  const _Look(this.text, this.box);
+
+  final _Text text;
+  final _Box box;
+}
+
+/// ---------------------------------------------------------------------------
+/// Drawing
+/// ---------------------------------------------------------------------------
+
+class _Draw {
+  _Draw({
+    required this.theme,
+    required this.held,
+    required this.doc,
+    required this.start,
+    this.linkColor,
+  });
+
+  final ThemeData theme;
+  final List<TapGestureRecognizer> held;
+  final _Doc doc;
+  final _Text start;
+  final Color? linkColor;
+
+  /// The page's ground: the app's theme, then what `body` asked for.
+  _Look get ground {
+    final t = start.css(doc.page);
+    final b = const _Box().css(doc.page);
+    return _Look(t, b);
+  }
+
+  /// The rules that match, then the element's own style attribute: what the admin wrote on the tag
+  /// itself wins, which is what a browser does too.
+  _Look look(_El el, _Look parent) {
+    var t = parent.text;
+    var b = const _Box();
+    for (final r in doc.rules) {
+      if (r.matches(el)) {
+        t = t.css(r.props);
+        b = b.css(r.props);
+      }
+    }
+    final own = _props(el.attrs['style'] ?? '');
+    if (own.isNotEmpty) {
+      t = t.css(own);
+      b = b.css(own);
+    }
+    final heading = _heading(el.tag);
+    if (heading > 0) {
+      final size = t.size ?? (parent.text.size ?? start.size ?? 15) * (heading == 1 ? 1.6 : heading == 2 ? 1.35 : 1.15);
+      t = _Text(
+        color: t.color,
+        size: size,
+        weight: t.weight ?? FontWeight.w700,
+        italic: t.italic,
+        underline: t.underline,
+        align: t.align,
+        rtl: t.rtl,
+        opacity: t.opacity,
+        height: t.height ?? 1.3,
+      );
+    }
+    return _Look(t, b);
+  }
+
+  static int _heading(String tag) => switch (tag) {
+        'h1' => 1,
+        'h2' => 2,
+        'h3' || 'h4' || 'h5' || 'h6' => 3,
+        _ => 0,
+      };
+
+  /// The blocks under [el]: runs of inline content become paragraphs, block children become boxes.
+  List<Widget> blocks(_El el, _Look look0) {
+    final out = <Widget>[];
+    final run = <InlineSpan>[];
+
+    void flush() {
+      if (run.isEmpty) return;
+      final spans = List<InlineSpan>.from(run);
+      run.clear();
+      if (!spans.any((s) => s.toPlainText().trim().isNotEmpty)) return;
+      out.add(_para(spans, look0.text));
+    }
+
+    for (final k in el.kids) {
+      if (k.isText) {
+        run.add(TextSpan(text: k.text, style: look0.text.style()));
+        continue;
+      }
+      if (k.tag == 'br') {
+        run.add(TextSpan(text: '\n', style: look0.text.style()));
+        continue;
+      }
+      final child = look(k, look0);
+      if (_inline.contains(k.tag)) {
+        run.add(_inlineSpan(k, child));
+        continue;
+      }
+      flush();
+      if (k.tag == 'hr') {
+        out.add(_rule(child));
+      } else if (k.tag == 'img') {
+        out.add(_image(k, child));
+      } else if (k.tag == 'table') {
+        out.add(_table(k, child));
+      } else if (k.tag == 'li') {
+        out.add(_item(k, child));
+      } else if (k.tag == 'ul' || k.tag == 'ol' || _transparent.contains(k.tag)) {
+        // A list is only a wrapper: its items carry the spacing and the boxes.
+        out.addAll(blocks(k, child));
+      } else {
+        out.add(_box(k, child));
+      }
+    }
+    flush();
+    return out;
+  }
+
+  Widget _para(List<InlineSpan> spans, _Text t) => Padding(
+        padding: const EdgeInsets.only(top: 2, bottom: 8),
+        child: Text.rich(
+          TextSpan(children: spans),
+          textAlign: t.align ?? TextAlign.start,
+          textDirection: t.rtl ? TextDirection.rtl : TextDirection.ltr,
+        ),
+      );
+
+  /// A block with its own box: background, radius, border, padding, margin - what makes a page look
+  /// like a page rather than a document.
+  Widget _box(_El el, _Look child) {
+    final kids = blocks(el, child);
+    if (kids.isEmpty) return const SizedBox.shrink();
+    final b = child.box;
+    Widget w = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: kids);
+    if (b.drawn || b.pad != null) {
+      w = Container(
+        padding: b.pad ?? (b.drawn ? const EdgeInsets.all(14) : null),
+        decoration: BoxDecoration(
+          color: b.bg,
+          borderRadius: b.radius == null ? null : BorderRadius.circular(b.radius!),
+          border: b.border == null
+              ? null
+              : Border.all(color: b.borderColor ?? theme.dividerColor, width: b.border!),
+        ),
+        child: w,
+      );
+    }
+    if (b.margin != null) w = Padding(padding: b.margin!, child: w);
+    return w;
+  }
+
+  Widget _item(_El el, _Look child) {
+    final spans = <InlineSpan>[TextSpan(text: '•  ', style: child.text.style())];
+    for (final k in el.kids) {
+      if (k.isText) {
+        spans.add(TextSpan(text: k.text, style: child.text.style()));
+      } else if (k.tag == 'br') {
+        spans.add(TextSpan(text: '\n', style: child.text.style()));
+      } else if (_inline.contains(k.tag)) {
+        spans.add(_inlineSpan(k, look(k, child)));
+      } else {
+        spans.add(TextSpan(text: _text(k), style: child.text.style()));
+      }
+    }
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(start: 8, end: 8, top: 2, bottom: 2),
+      child: Text.rich(
+        TextSpan(children: spans),
+        textAlign: child.text.align ?? TextAlign.start,
+        textDirection: child.text.rtl ? TextDirection.rtl : TextDirection.ltr,
+      ),
+    );
+  }
+
+  Widget _rule(_Look child) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Divider(
+          color: child.box.borderColor ?? theme.dividerColor,
+          height: 1,
+          thickness: child.box.border ?? 1,
+        ),
+      );
+
+  Widget _image(_El el, _Look child) {
+    final src = el.attrs['src'] ?? '';
+    final scheme = (Uri.tryParse(src)?.scheme ?? '').toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return const SizedBox.shrink();
+    final width = _px(el.attrs['width']);
+    return Padding(
+      padding: child.box.margin ?? const EdgeInsets.symmetric(vertical: 8),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(child.box.radius ?? 10),
+        child: Image.network(
+          src,
+          width: width,
+          fit: width == null ? BoxFit.cover : BoxFit.contain,
+          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+        ),
+      ),
+    );
+  }
+
+  Widget _table(_El el, _Look child) {
+    final rows = <Widget>[];
+    for (final tr in _down(el, 'tr')) {
+      final cells = <Widget>[];
+      for (final td in tr.kids.where((k) => k.tag == 'td' || k.tag == 'th')) {
+        final own = look(td, child);
+        cells.add(Expanded(
+          child: Container(
+            padding: own.box.pad ?? const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            decoration: BoxDecoration(color: own.box.bg),
+            child: Text(
+              _text(td),
+              textAlign: own.text.align ?? TextAlign.center,
+              textDirection: own.text.rtl ? TextDirection.rtl : TextDirection.ltr,
+              style: own.text.style().copyWith(
+                fontWeight: td.tag == 'th' ? FontWeight.w700 : own.text.weight,
+              ),
+            ),
+          ),
+        ));
+      }
+      if (cells.isNotEmpty) {
+        rows.add(Row(crossAxisAlignment: CrossAxisAlignment.start, children: cells));
+      }
+    }
+    if (rows.isEmpty) return const SizedBox.shrink();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows);
+  }
+
+  InlineSpan _inlineSpan(_El el, _Look child) {
+    final spans = <InlineSpan>[];
+    for (final k in el.kids) {
+      if (k.isText) {
+        spans.add(TextSpan(text: k.text, style: child.text.style()));
+      } else if (k.tag == 'br') {
+        spans.add(TextSpan(text: '\n', style: child.text.style()));
+      } else if (_inline.contains(k.tag)) {
+        spans.add(_inlineSpan(k, look(k, child)));
+      } else {
+        spans.add(TextSpan(text: _text(k), style: child.text.style()));
+      }
+    }
+    final href = el.tag == 'a' ? _href(el.attrs['href'] ?? '') : null;
+    if (href == null) return TextSpan(children: spans, style: child.text.style());
+    final tap = TapGestureRecognizer()..onTap = () => openUrl(href);
+    held.add(tap);
+    return TextSpan(
+      children: spans,
+      style: child.text.style().copyWith(
+        color: linkColor ?? theme.colorScheme.primary,
+        decoration: TextDecoration.underline,
+      ),
+      recognizer: tap,
+    );
+  }
+}
+
+/// ---------------------------------------------------------------------------
+/// The reading of the markup
+/// ---------------------------------------------------------------------------
+
 final RegExp _tag = RegExp(
   r'''<(/?)([a-zA-Z][a-zA-Z0-9]*)((?:"[^"]*"|'[^']*'|[^"'<>])*)>''',
 );
@@ -132,154 +510,130 @@ final RegExp _attr = RegExp(
   r'''([a-zA-Z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))''',
 );
 
-/// What starts and ends a paragraph of its own.
-const _block = {'p', 'div', 'h1', 'h2', 'h3', 'h4', 'li', 'ul', 'ol', 'blockquote'};
+const _void = {'br', 'hr', 'img', 'input', 'meta', 'link'};
 
-/// Dropped with everything inside them. A style sheet and a script mean nothing here; a frame, an
-/// object or a form is exactly the thing that would bring a browser back into the page.
-const _skip = {
-  'style', 'script', 'head', 'title', 'meta', 'link', 'noscript',
-  'svg', 'iframe', 'object', 'embed', 'form', 'table',
+const _inline = {
+  'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'a', 'span', 'font', 'small',
+  'label', 'code', 'mark', 'sub', 'sup', 'cite', 'q', 'big', 'abbr', 'time',
 };
 
-List<_Piece> _read(String html, List<TapGestureRecognizer> held) {
-  // A page whose markup arrived escaped - pasted from something that escaped it, or saved twice -
-  // has no '<' for the scanner to find, and would otherwise be printed to the person as the code
-  // they wrote. Decoding it once and reading it again is what they meant to send.
-  if (!html.contains('<') && html.contains('&lt;')) html = _words(html);
-  html = _plain(html);
-  final out = <_Piece>[];
-  var cur = _Piece();
-  var bold = 0;
-  var italic = 0;
-  var under = 0;
-  Color? ink;
-  String? link;
-  String? dropTag;
+/// Wrappers that add no box of their own: their children keep laying out, so a `<body>` or a
+/// `<section>` with nothing written on it does not put a frame around the whole page.
+const _transparent = {'root', 'html', 'body', 'section', 'article', 'main', 'nav', 'aside', 'figure'};
 
-  /// The blocks open right now, innermost last, each with the direction and the alignment it
-  /// settled on: its own when it wrote one, its parent's otherwise. The panel wraps a page in one
-  /// `<div style="direction:rtl">` and a heading inside it has to inherit that, or a Persian page
-  /// arrives left-aligned with its punctuation at the wrong end of the line.
-  final open = <(bool, TextAlign)>[];
-  bool inheritedRtl() => open.isNotEmpty && open.last.$1;
-  TextAlign inheritedAlign() => open.isNotEmpty ? open.last.$2 : TextAlign.start;
-
-  void flush() {
-    if (cur.spans.any((s) => s.text.trim().isNotEmpty)) out.add(cur);
-    cur = _Piece(rtl: inheritedRtl(), align: inheritedAlign());
-  }
-
-  void say(String raw, {bool line = false}) {
-    final text = line ? '\n' : _words(raw);
-    if (text.isEmpty) return;
-    final at = link;
-    TapGestureRecognizer? tap;
-    if (at != null) {
-      tap = TapGestureRecognizer()..onTap = () => openUrl(at);
-      held.add(tap);
-    }
-    cur.spans.add(
-      _Run(
-        text,
-        bold: bold > 0,
-        italic: italic > 0,
-        underline: under > 0,
-        color: ink,
-        link: at,
-        tap: tap,
-      ),
-    );
-  }
-
-  var at = 0;
-  for (final m in _tag.allMatches(html)) {
-    final closing = m.group(1) == '/';
-    final name = m.group(2)!.toLowerCase();
-    final attrs = m.group(3) ?? '';
-    // Text is only spoken when it is not inside an element this page refuses: `alert(1)` would
-    // otherwise arrive as a sentence, which is the one thing the drop exists to prevent.
-    if (m.start > at && dropTag == null) say(html.substring(at, m.start));
-    at = m.end;
-
-    if (dropTag != null) {
-      // The element whose close ends the drop is the one that opened it: a `<style>` inside a
-      // dropped `<head>` must not leave the rest of the page unrendered.
-      if (name == dropTag) dropTag = null;
-      continue;
-    }
-    if (_skip.contains(name)) {
-      if (!closing) dropTag = name;
-      continue;
-    }
-
-    final styles = _styles(attrs);
-    if (_block.contains(name)) {
-      flush();
-      if (closing) {
-        if (open.isNotEmpty) open.removeLast();
-        continue;
-      }
-      final rtl = styles['direction'] == 'rtl' || _value(attrs, 'dir') == 'rtl' || inheritedRtl();
-      final align = _align(styles) ?? inheritedAlign();
-      open.add((rtl, align));
-      cur = _Piece(
-        level: switch (name) {
-          'h1' => 1,
-          'h2' => 2,
-          'h3' || 'h4' => 3,
-          _ => 0,
-        },
-        align: align,
-        rtl: rtl,
-      );
-      cur.color = _color(styles['color']);
-      cur.size = _px(styles['font-size']);
-      if (name == 'li') cur.spans.add(_Run('•  '));
-      continue;
-    }
-    if (name == 'br') {
-      if (!closing) say('', line: true);
-      continue;
-    }
-    if (name == 'hr') {
-      if (!closing) {
-        flush();
-        out.add(_Piece(rule: true));
-      }
-      continue;
-    }
-    if (name == 'img') continue;
-
-    if (!closing) {
-      if (name == 'b' || name == 'strong') bold++;
-      if (name == 'i' || name == 'em') italic++;
-      if (name == 'u') under++;
-      if (name == 'a') link = _href(attrs);
-      if (name == 'span' || name == 'font') ink = _color(styles['color']) ?? ink;
-    } else {
-      if (name == 'b' || name == 'strong') bold = bold > 0 ? bold - 1 : 0;
-      if (name == 'i' || name == 'em') italic = italic > 0 ? italic - 1 : 0;
-      if (name == 'u') under = under > 0 ? under - 1 : 0;
-      if (name == 'a') link = null;
-      if (name == 'span' || name == 'font') ink = null;
-    }
-  }
-  if (at < html.length && dropTag == null) say(html.substring(at));
-  flush();
-  return out;
-}
+/// Cut with everything inside them. A script has no meaning here, and a frame, a form or a canvas is
+/// exactly the thing that would bring a browser back into the page.
+const _unrendered = {
+  'script', 'style', 'head', 'noscript', 'iframe', 'object', 'embed', 'form',
+  'svg', 'canvas', 'video', 'audio', 'button', 'select', 'textarea',
+};
 
 /// A comment and a doctype are not words: the scanner only knows elements, so a page written with
-/// `<!DOCTYPE html>` and `<!-- ===== هدر ===== -->` would otherwise show its own notes to the person
-/// reading it, right above the text they meant to see.
-String _plain(String s) => s
+/// `<!DOCTYPE html>` and `<!-- ===== هدر ===== -->` would show its own notes to the reader.
+String _strip(String s) => s
     .replaceAll(RegExp(r'<!--[\s\S]*?(?:-->|$)'), '')
     .replaceAll(RegExp(r'<[!?][^>]*>?'), '');
 
-/// Entities a plain paragraph needs; the rest stays as the admin wrote it. Runs of spaces and the
-/// newlines the panel's own editor puts between tags collapse into one space, which is what HTML
-/// means by them.
+/// Takes every `<style>` block out of the markup and leaves its rules behind: the classes the admin
+/// wrote are the page's look, and without this a card whose background is in CSS arrives as plain text.
+String _takeStyles(String s, List<_Rule> into, Map<String, String> page) =>
+    s.replaceAllMapped(
+      RegExp(r'<style[^>]*>([\s\S]*?)</style>', caseSensitive: false),
+      (m) {
+        into.addAll(_rules(m.group(1) ?? '', page));
+        return '';
+      },
+    );
+
+String _dropUnrendered(String s) {
+  for (final t in _unrendered) {
+    s = s.replaceAll(RegExp('<$t[^>]*>[\\s\\S]*?</$t>', caseSensitive: false), '');
+    s = s.replaceAll(RegExp('<$t[^>]*/?>', caseSensitive: false), '');
+  }
+  return s;
+}
+
+List<_Rule> _rules(String css, Map<String, String> page) {
+  final out = <_Rule>[];
+  for (final m in RegExp(r'([^{}]+)\{([^{}]*)\}').allMatches(css)) {
+    final props = _props(m.group(2) ?? '');
+    if (props.isEmpty) continue;
+    for (final part in (m.group(1) ?? '').split(',')) {
+      final sel = part.trim();
+      if (sel.isEmpty) continue;
+      if (sel == 'body' || sel == 'html' || sel == '*') {
+        page.addAll(props);
+        continue;
+      }
+      // A descendant selector (`.stats span`) is answered by its last simple part: these pages are
+      // small, and the alternative is a selector engine.
+      final last = sel.split(RegExp(r'[\s>+~]')).where((x) => x.isNotEmpty).last;
+      final m2 = RegExp(r'^([a-zA-Z][a-zA-Z0-9-]*)?((?:\.[a-zA-Z0-9_-]+)*)$').firstMatch(last);
+      if (m2 == null) continue;
+      out.add(
+        _Rule(
+          m2.group(1)?.toLowerCase(),
+          (m2.group(2) ?? '').split('.').where((c) => c.isNotEmpty).toList(),
+          props,
+        ),
+      );
+    }
+  }
+  return out;
+}
+
+Map<String, String> _attrs(String s) {
+  final out = <String, String>{};
+  for (final m in _attr.allMatches(s)) {
+    out[m.group(1)!.toLowerCase()] = _one(m);
+  }
+  return out;
+}
+
+Map<String, String> _props(String s) {
+  final out = <String, String>{};
+  for (final part in s.split(';')) {
+    final at = part.indexOf(':');
+    if (at <= 0) continue;
+    out[part.substring(0, at).trim().toLowerCase()] = part.substring(at + 1).trim();
+  }
+  return out;
+}
+
+String _one(RegExpMatch m) => m.group(2) ?? m.group(3) ?? m.group(4) ?? '';
+
+String _text(_El el) {
+  final b = StringBuffer();
+  void walk(_El e) {
+    if (e.isText) {
+      b.write(e.text);
+      return;
+    }
+    if (e.tag == 'br') b.write('\n');
+    for (final k in e.kids) {
+      walk(k);
+    }
+  }
+
+  walk(el);
+  return b.toString().trim();
+}
+
+List<_El> _down(_El el, String tag) {
+  final out = <_El>[];
+  void walk(_El e) {
+    for (final k in e.kids) {
+      if (k.tag == tag) out.add(k);
+      walk(k);
+    }
+  }
+
+  walk(el);
+  return out;
+}
+
+/// Entities a plain paragraph needs, and the whitespace between tags collapsed into one space,
+/// which is what HTML means by it.
 String _words(String s) => s
     .replaceAll('&nbsp;', ' ')
     .replaceAll('&lt;', '<')
@@ -289,33 +643,28 @@ String _words(String s) => s
     .replaceAll('&amp;', '&')
     .replaceAll(RegExp(r'[ \t\r\n]+'), ' ');
 
-Map<String, String> _styles(String attrs) {
-  final out = <String, String>{};
-  for (final m in _attr.allMatches(attrs)) {
-    if (m.group(1)!.toLowerCase() != 'style') continue;
-    final body = _one(m);
-    for (final part in body.split(';')) {
-      final at = part.indexOf(':');
-      if (at <= 0) continue;
-      out[part.substring(0, at).trim().toLowerCase()] = part.substring(at + 1).trim();
-    }
-  }
-  return out;
+double? _num(String? v) => double.tryParse((v ?? '').trim());
+
+double? _px(String? v) {
+  final s = (v ?? '').trim();
+  final n = double.tryParse(s.endsWith('px') ? s.substring(0, s.length - 2).trim() : s);
+  if (n == null || n < 0 || n > 96) return null;
+  return n;
 }
 
-/// An attribute's value, whichever of the three ways the panel writes it.
-String? _value(String attrs, String which) {
-  for (final m in _attr.allMatches(attrs)) {
-    if (m.group(1)!.toLowerCase() != which) continue;
-    return _one(m).trim();
-  }
-  return null;
+FontWeight? _weight(String? v) {
+  final s = (v ?? '').trim().toLowerCase();
+  return switch (s) {
+    'bold' || '700' || '800' || '900' => FontWeight.w700,
+    '600' => FontWeight.w600,
+    '500' => FontWeight.w500,
+    '300' || 'light' => FontWeight.w300,
+    'normal' || '400' => FontWeight.w400,
+    _ => null,
+  };
 }
 
-String _one(RegExpMatch m) => m.group(2) ?? m.group(3) ?? m.group(4) ?? '';
-
-/// The alignment the admin asked for, or null when the paragraph inherits its block's.
-TextAlign? _align(Map<String, String> s) => switch (s['text-align']) {
+TextAlign? _align(String? v) => switch ((v ?? '').trim()) {
       'center' => TextAlign.center,
       'right' => TextAlign.end,
       'left' => TextAlign.start,
@@ -323,18 +672,49 @@ TextAlign? _align(Map<String, String> s) => switch (s['text-align']) {
       _ => null,
     };
 
-double? _px(String? v) {
+/// `padding: 10px 20px` and its four-value form, in the order CSS writes them.
+EdgeInsets? _edges(String? v) {
+  final parts = (v ?? '').trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+  if (parts.isEmpty || parts.length > 4) return null;
+  final n = [for (final p in parts) _px(p)];
+  if (n.any((x) => x == null)) return null;
+  final top = n[0]!;
+  final right = n.length > 1 ? n[1]! : top;
+  final bottom = n.length > 2 ? n[2]! : top;
+  final left = n.length > 3 ? n[3]! : right;
+  return EdgeInsets.fromLTRB(left, top, right, bottom);
+}
+
+double? _borderWidth(String? v) {
   final s = (v ?? '').trim();
-  final n = double.tryParse(s.endsWith('px') ? s.substring(0, s.length - 2).trim() : s);
-  if (n == null || n < 8 || n > 96) return null;
-  return n;
+  if (s.isEmpty || s == 'none') return null;
+  for (final part in s.split(' ')) {
+    final n = _px(part);
+    if (n != null) return n;
+  }
+  return 1;
+}
+
+Color? _borderColor(String? v) {
+  for (final part in (v ?? '').split(' ')) {
+    final c = _color(part);
+    if (c != null) return c;
+  }
+  return null;
 }
 
 Color? _color(String? v) {
   final s = (v ?? '').trim();
+  if (s.isEmpty) return null;
   if (s.startsWith('#')) {
     var hex = s.substring(1);
     if (hex.length == 3) hex = hex.split('').map((c) => '$c$c').join();
+    if (hex.length == 8) {
+      // CSS writes #rrggbbaa; Flutter's Color wants the alpha first.
+      final rgb = int.tryParse(hex.substring(0, 6), radix: 16);
+      final a = int.tryParse(hex.substring(6), radix: 16);
+      return (rgb == null || a == null) ? null : Color((a << 24) | rgb);
+    }
     if (hex.length != 6) return null;
     final n = int.tryParse(hex, radix: 16);
     return n == null ? null : Color(0xFF000000 | n);
@@ -342,17 +722,14 @@ Color? _color(String? v) {
   final rgb = RegExp(r'rgba?\(([^)]*)\)').firstMatch(s);
   if (rgb != null) {
     final n = [
-      for (final x in rgb.group(1)!.split(',')) double.tryParse(x.trim()) ?? 0,
+      for (final x in rgb.group(1)!.split(',')) double.tryParse(x.trim()) ?? -1,
     ];
-    if (n.length >= 3) {
-      final a = n.length >= 4 ? (n[3] * 255).round().clamp(0, 255) : 255;
-      return Color.fromARGB(
-        a,
-        n[0].round().clamp(0, 255),
-        n[1].round().clamp(0, 255),
-        n[2].round().clamp(0, 255),
-      );
-    }
+    if (n.length < 3 || n.any((x) => x < 0)) return null;
+    // `rgb(1, 2, 3)` is bytes; `rgba(.2,.4,.6,.5)` is fractions. The values say which.
+    final fraction = n[0] <= 1 && n[1] <= 1 && n[2] <= 1;
+    int ch(double x) => (fraction ? x * 255 : x).round().clamp(0, 255);
+    final a = n.length >= 4 ? (n[3] <= 1 ? n[3] * 255 : n[3]).round().clamp(0, 255) : 255;
+    return Color.fromARGB(a, ch(n[0]), ch(n[1]), ch(n[2]));
   }
   return switch (s.toLowerCase()) {
     'black' => const Color(0xFF000000),
@@ -361,17 +738,20 @@ Color? _color(String? v) {
     'green' => const Color(0xFF008000),
     'blue' => const Color(0xFF0000FF),
     'orange' => const Color(0xFFFFA500),
+    'yellow' => const Color(0xFFFFFF00),
+    'purple' => const Color(0xFF800080),
     'gray' || 'grey' => const Color(0xFF808080),
+    'transparent' => const Color(0x00000000),
     _ => null,
   };
 }
 
 /// Only a real address leaves for the browser. A `javascript:` or a `data:` href is drawn as the
-/// plain text it is: the rule this whole page stands on is that the admin says something, not that
-/// the admin runs something.
-String? _href(String attrs) {
-  final v = _value(attrs, 'href') ?? '';
-  final scheme = (Uri.tryParse(v)?.scheme ?? '').toLowerCase();
-  if (scheme == 'http' || scheme == 'https' || scheme == 'mailto' || scheme == 'tg') return v;
+/// plain text it is: the rule this page stands on is that the admin says something, not that the
+/// admin runs something.
+String? _href(String v) {
+  final s = v.trim();
+  final scheme = (Uri.tryParse(s)?.scheme ?? '').toLowerCase();
+  if (scheme == 'http' || scheme == 'https' || scheme == 'mailto' || scheme == 'tg') return s;
   return null;
 }
