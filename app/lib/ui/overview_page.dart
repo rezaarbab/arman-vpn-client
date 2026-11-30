@@ -408,6 +408,7 @@ class _DesktopHome extends StatelessWidget {
               name: status.selectionName,
               selection: status.selection,
               showIp: showIp,
+              through: status.proxyOn,
               onTap: onOpenServers,
             ),
       _HomeData(
@@ -1715,6 +1716,7 @@ class _PhoneHome extends StatelessWidget {
                                 name: status.selectionName,
                                 selection: status.selection,
                                 showIp: showIp,
+                                through: status.proxyOn,
                                 onTap: onOpenServers,
                               ),
                       ),
@@ -1743,6 +1745,7 @@ class _PhoneHome extends StatelessWidget {
                         name: status.selectionName,
                         selection: status.selection,
                         showIp: showIp,
+                        through: status.proxyOn,
                         onTap: onOpenServers,
                       ),
                 const SizedBox(height: 12),
@@ -2944,11 +2947,16 @@ class _OurPlaceCard extends StatefulWidget {
     required this.name,
     required this.selection,
     required this.showIp,
+    required this.through,
     this.onTap,
   });
   final _HomePalette palette;
   final String name;
   final String selection;
+
+  /// Whether the tunnel is up, handed to the exit line: the address the other side sees belongs to
+  /// one connection, and with the tunnel up it is the server's exit, not the phone's carrier's.
+  final bool through;
 
   /// General settings' "show the IP": the small line under the server is the
   /// address, and this is whether the user wants it seen.
@@ -3104,7 +3112,8 @@ class _OurPlaceCardState extends State<_OurPlaceCard> {
           Icon(Icons.chevron_right_rounded, color: p.muted),
             ],
           ),
-          if (widget.showIp) _MyExit(muted: p.muted),
+          if (widget.showIp)
+            _MyExit(muted: p.muted, through: widget.through),
         ],
       ),
     );
@@ -3116,37 +3125,76 @@ class _OurPlaceCardState extends State<_OurPlaceCard> {
 /// I look like I am", not "which server did I choose". The fetch is a direct
 /// page read - no core of its own - so it works in both states.
 class _MyExit extends StatefulWidget {
-  const _MyExit({required this.muted});
+  const _MyExit({required this.muted, required this.through});
 
   final Color muted;
+
+  /// Which side is being looked at now: the phone's own carrier, or the tunnel. The two answers are
+  /// different facts and are kept apart, so a card that was built while the tunnel was down does
+  /// not go on showing the carrier's country after it came up.
+  final bool through;
 
   @override
   State<_MyExit> createState() => _MyExitState();
 }
 
 class _MyExitState extends State<_MyExit> {
-  /// One read per run: opening Home is not a reason to ask the network. What
-  /// the last read gave stays here, so a page built again shows the address it
-  /// already knows instead of an empty line.
-  static bool _fetched = false;
-  static String _knownCc = '';
-  static String _knownIp = '';
+  /// What this run read, kept by side so a page built again shows the address it already knows
+  /// instead of an empty line.
+  static String _offIp = '';
+  static String _offCc = '';
+  static String _onIp = '';
+  static String _onCc = '';
+  static bool _askedOff = false;
+  static bool _askedOn = false;
 
   String _cc = '';
   String _ip = '';
   bool _busy = false;
   bool _failed = false;
 
+  /// Whether this card already spent its one retry of an empty read.
+  bool _retried = false;
+
   @override
   void initState() {
     super.initState();
-    _cc = _knownCc;
-    _ip = _knownIp;
-    final ask = !_fetched;
-    _fetched = true;
+    _seed();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _load(ask);
+      if (mounted) _ask();
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant _MyExit old) {
+    super.didUpdateWidget(old);
+    if (old.through == widget.through) return;
+    // The tunnel changed sides: the address the other end sees changed with it, so this asks again
+    // rather than trusting what the run stored for that side - a new session can leave from a
+    // different server.
+    _seed();
+    _retried = false;
+    setState(() {});
+    unawaited(_load(true));
+  }
+
+  void _seed() {
+    _cc = widget.through ? _onCc : _offCc;
+    _ip = widget.through ? _onIp : _offIp;
+  }
+
+  /// One read per side per run, plus one more when that read measured nothing: at app start the
+  /// phone's network is often not up yet, and a line that stayed blank afterwards is what "the
+  /// flag is sometimes not there" was.
+  Future<void> _ask() async {
+    final on = widget.through;
+    if (on ? _askedOn : _askedOff) return;
+    if (on) {
+      _askedOn = true;
+    } else {
+      _askedOff = true;
+    }
+    await _load(true);
   }
 
   Future<void> _load(bool ask) async {
@@ -3154,17 +3202,29 @@ class _MyExitState extends State<_MyExit> {
     try {
       final m = await IrRowsBridge.mine(ask: ask);
       if (!mounted) return;
+      final cc = (m['cc'] ?? '').toLowerCase();
+      final ip = m['ip'] ?? '';
       setState(() {
-        _ip = m['ip'] ?? '';
-        final cc = (m['cc'] ?? '').toLowerCase();
+        _ip = ip;
         if (cc.length == 2) _cc = cc;
         // an asked read that answered nothing is said, not left blank: the
         // button looked dead exactly when it was not
-        _failed = ask && _ip.isEmpty;
-        _knownCc = _cc;
-        _knownIp = _ip;
+        _failed = ask && ip.isEmpty;
+        if (widget.through) {
+          _onIp = ip;
+          _onCc = _cc;
+        } else {
+          _offIp = ip;
+          _offCc = _cc;
+        }
         _busy = false;
       });
+      if (ask && ip.isEmpty && cc.length != 2 && !_retried) {
+        _retried = true;
+        Timer(const Duration(seconds: 6), () {
+          if (mounted) _load(true);
+        });
+      }
     } catch (_) {
       if (mounted) {
         setState(() {

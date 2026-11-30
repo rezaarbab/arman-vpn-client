@@ -15,6 +15,7 @@ const _builders = {
   'upstreamProxy': SettingsSection.upstreamProxy,
   'fragment': SettingsSection.fragment,
   'routing': SettingsSection.routing,
+  'privacy': SettingsSection.privacy,
   'tun': SettingsSection.tun,
   'dns': SettingsSection.dns,
   'advanced': SettingsSection.advanced,
