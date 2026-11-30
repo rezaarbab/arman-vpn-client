@@ -49,12 +49,17 @@ class _AdminAdDialogState extends State<AdminAdDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return AlertDialog(
       contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       content: SizedBox(
         width: 420,
         height: 360,
-        child: SingleChildScrollView(child: PanelHtml(html: widget.ad.html)),
+        child: SingleChildScrollView(
+          // The dialog's own background is what the advert's colours were chosen against, so it is
+          // the surface the page is read on - and what an unreadable colour is corrected against.
+          child: PanelHtml(html: widget.ad.html, surface: theme.dialogBackgroundColor),
+        ),
       ),
       actions: [
         TextButton(

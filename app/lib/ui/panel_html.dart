@@ -15,8 +15,13 @@ import '../platform.dart';
 /// and margin, text with its colour, size, weight, alignment and direction, images over https, and
 /// links that leave for the browser. What it cannot do is run anything - there is no engine here to
 /// run it with, which is a stronger promise than a browser told not to.
+///
+/// One thing a browser does that this must not: show nothing. A page written against its own dark
+/// background and dropped on the app's light card is white text on white - the words are there and
+/// nobody sees them. So the background the author asked for is painted, and a colour that would land
+/// too close to the surface under it is replaced with one that reads.
 class PanelHtml extends StatefulWidget {
-  const PanelHtml({super.key, required this.html, this.style, this.linkColor});
+  const PanelHtml({super.key, required this.html, this.style, this.linkColor, this.surface});
 
   final String html;
 
@@ -24,6 +29,10 @@ class PanelHtml extends StatefulWidget {
   final TextStyle? style;
 
   final Color? linkColor;
+
+  /// What the page sits on - the card or the dialog behind it. Colours chosen against [surface] are
+  /// kept; the ones that would vanish on it are not.
+  final Color? surface;
 
   @override
   State<PanelHtml> createState() => _PanelHtmlState();
@@ -58,6 +67,7 @@ class _PanelHtmlState extends State<PanelHtml> {
       held: _held,
       doc: _doc,
       linkColor: widget.linkColor,
+      surface: widget.surface ?? theme.cardColor,
       start: _Text(
         color: base.color ?? theme.colorScheme.onSurface,
         size: base.fontSize ?? 15,
@@ -65,9 +75,30 @@ class _PanelHtmlState extends State<PanelHtml> {
         rtl: Directionality.of(context) == TextDirection.rtl,
       ),
     );
-    final body = page.blocks(_doc.root, page.ground);
+    final ground = page.ground;
+    final body = page.blocks(_doc.root, ground);
     if (body.isEmpty) return const SizedBox.shrink();
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: body);
+    Widget w = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: body);
+    // The page's own ground, painted: its colours were chosen against it, and the fallback that
+    // keeps them readable is only right when the surface under them is the one they were picked on.
+    final b = ground.box;
+    if (b.drawn || b.pad != null) {
+      w = Container(
+        padding: b.pad ?? const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: b.bg,
+          borderRadius: BorderRadius.circular(b.radius ?? 14),
+          border: b.border == null
+              ? null
+              : Border.all(
+                  color: b.borderColor ?? theme.dividerColor,
+                  width: b.border!,
+                ),
+        ),
+        child: w,
+      );
+    }
+    return w;
   }
 }
 
@@ -183,6 +214,7 @@ class _Text {
   final double? opacity;
   final double? height;
 
+  /// The colour as written, with its own opacity: what it lands on is decided later.
   Color? get ink =>
       color == null || opacity == null ? color : color!.withValues(alpha: color!.a * opacity!);
 
@@ -194,6 +226,14 @@ class _Text {
         decoration: underline ? TextDecoration.underline : null,
         height: height,
       );
+
+  /// The style as it will actually read on [under]: kept when it reads, replaced when it would be
+  /// invisible.
+  TextStyle styleOn(Color under) {
+    final c = ink;
+    if (c == null) return style();
+    return style().copyWith(color: _legible(c, under));
+  }
 
   _Text css(Map<String, String> p) => p.isEmpty
       ? this
@@ -224,6 +264,10 @@ class _Box {
 
   bool get drawn => bg != null || radius != null || border != null;
 
+  /// What the text inside this box really sits on: a translucent background is painted over what is
+  /// under it, and the colour that comes out is the one the next colour has to read against.
+  Color over(Color under) => bg == null ? under : Color.alphaBlend(bg!, under);
+
   _Box css(Map<String, String> p) => p.isEmpty
       ? this
       : _Box(
@@ -237,10 +281,13 @@ class _Box {
 }
 
 class _Look {
-  const _Look(this.text, this.box);
+  const _Look(this.text, this.box, this.surface);
 
   final _Text text;
   final _Box box;
+
+  /// The colour behind this element's own text.
+  final Color surface;
 }
 
 /// ---------------------------------------------------------------------------
@@ -253,6 +300,7 @@ class _Draw {
     required this.held,
     required this.doc,
     required this.start,
+    required this.surface,
     this.linkColor,
   });
 
@@ -260,13 +308,14 @@ class _Draw {
   final List<TapGestureRecognizer> held;
   final _Doc doc;
   final _Text start;
+  final Color surface;
   final Color? linkColor;
 
-  /// The page's ground: the app's theme, then what `body` asked for.
+  /// The page's ground: the app's card, then what `body` asked for - its background included, which
+  /// is the surface every colour in the page was chosen against.
   _Look get ground {
-    final t = start.css(doc.page);
     final b = const _Box().css(doc.page);
-    return _Look(t, b);
+    return _Look(start.css(doc.page), b, b.over(surface));
   }
 
   /// The rules that match, then the element's own style attribute: what the admin wrote on the tag
@@ -287,7 +336,9 @@ class _Draw {
     }
     final heading = _heading(el.tag);
     if (heading > 0) {
-      final size = t.size ?? (parent.text.size ?? start.size ?? 15) * (heading == 1 ? 1.6 : heading == 2 ? 1.35 : 1.15);
+      final size = t.size ??
+          (parent.text.size ?? start.size ?? 15) *
+              (heading == 1 ? 1.6 : heading == 2 ? 1.35 : 1.15);
       t = _Text(
         color: t.color,
         size: size,
@@ -300,7 +351,7 @@ class _Draw {
         height: t.height ?? 1.3,
       );
     }
-    return _Look(t, b);
+    return _Look(t, b, b.over(parent.surface));
   }
 
   static int _heading(String tag) => switch (tag) {
@@ -314,22 +365,23 @@ class _Draw {
   List<Widget> blocks(_El el, _Look look0) {
     final out = <Widget>[];
     final run = <InlineSpan>[];
+    final plain = look0.text.styleOn(look0.surface);
 
     void flush() {
       if (run.isEmpty) return;
       final spans = List<InlineSpan>.from(run);
       run.clear();
       if (!spans.any((s) => s.toPlainText().trim().isNotEmpty)) return;
-      out.add(_para(spans, look0.text));
+      out.add(_para(spans, look0));
     }
 
     for (final k in el.kids) {
       if (k.isText) {
-        run.add(TextSpan(text: k.text, style: look0.text.style()));
+        run.add(TextSpan(text: k.text, style: plain));
         continue;
       }
       if (k.tag == 'br') {
-        run.add(TextSpan(text: '\n', style: look0.text.style()));
+        run.add(TextSpan(text: '\n', style: plain));
         continue;
       }
       final child = look(k, look0);
@@ -357,12 +409,12 @@ class _Draw {
     return out;
   }
 
-  Widget _para(List<InlineSpan> spans, _Text t) => Padding(
+  Widget _para(List<InlineSpan> spans, _Look look) => Padding(
         padding: const EdgeInsets.only(top: 2, bottom: 8),
         child: Text.rich(
           TextSpan(children: spans),
-          textAlign: t.align ?? TextAlign.start,
-          textDirection: t.rtl ? TextDirection.rtl : TextDirection.ltr,
+          textAlign: look.text.align ?? TextAlign.start,
+          textDirection: look.text.rtl ? TextDirection.rtl : TextDirection.ltr,
         ),
       );
 
@@ -391,16 +443,17 @@ class _Draw {
   }
 
   Widget _item(_El el, _Look child) {
-    final spans = <InlineSpan>[TextSpan(text: '•  ', style: child.text.style())];
+    final on = child.text.styleOn(child.surface);
+    final spans = <InlineSpan>[TextSpan(text: '•  ', style: on)];
     for (final k in el.kids) {
       if (k.isText) {
-        spans.add(TextSpan(text: k.text, style: child.text.style()));
+        spans.add(TextSpan(text: k.text, style: on));
       } else if (k.tag == 'br') {
-        spans.add(TextSpan(text: '\n', style: child.text.style()));
+        spans.add(TextSpan(text: '\n', style: on));
       } else if (_inline.contains(k.tag)) {
         spans.add(_inlineSpan(k, look(k, child)));
       } else {
-        spans.add(TextSpan(text: _text(k), style: child.text.style()));
+        spans.add(TextSpan(text: _text(k), style: on));
       }
     }
     return Padding(
@@ -455,7 +508,7 @@ class _Draw {
               _text(td),
               textAlign: own.text.align ?? TextAlign.center,
               textDirection: own.text.rtl ? TextDirection.rtl : TextDirection.ltr,
-              style: own.text.style().copyWith(
+              style: own.text.styleOn(own.surface).copyWith(
                 fontWeight: td.tag == 'th' ? FontWeight.w700 : own.text.weight,
               ),
             ),
@@ -471,26 +524,27 @@ class _Draw {
   }
 
   InlineSpan _inlineSpan(_El el, _Look child) {
+    final on = child.text.styleOn(child.surface);
     final spans = <InlineSpan>[];
     for (final k in el.kids) {
       if (k.isText) {
-        spans.add(TextSpan(text: k.text, style: child.text.style()));
+        spans.add(TextSpan(text: k.text, style: on));
       } else if (k.tag == 'br') {
-        spans.add(TextSpan(text: '\n', style: child.text.style()));
+        spans.add(TextSpan(text: '\n', style: on));
       } else if (_inline.contains(k.tag)) {
         spans.add(_inlineSpan(k, look(k, child)));
       } else {
-        spans.add(TextSpan(text: _text(k), style: child.text.style()));
+        spans.add(TextSpan(text: _text(k), style: on));
       }
     }
     final href = el.tag == 'a' ? _href(el.attrs['href'] ?? '') : null;
-    if (href == null) return TextSpan(children: spans, style: child.text.style());
+    if (href == null) return TextSpan(children: spans, style: on);
     final tap = TapGestureRecognizer()..onTap = () => openUrl(href);
     held.add(tap);
     return TextSpan(
       children: spans,
-      style: child.text.style().copyWith(
-        color: linkColor ?? theme.colorScheme.primary,
+      style: on.copyWith(
+        color: _legible(linkColor ?? theme.colorScheme.primary, child.surface),
         decoration: TextDecoration.underline,
       ),
       recognizer: tap,
@@ -501,6 +555,15 @@ class _Draw {
 /// ---------------------------------------------------------------------------
 /// The reading of the markup
 /// ---------------------------------------------------------------------------
+
+/// A colour that would disappear on the surface under it is not the admin's message, it is an empty
+/// page. The colour is kept whenever it reads; when it would not, the ink of that surface is used -
+/// dark on a light ground, light on a dark one.
+Color _legible(Color ink, Color surface) {
+  final laid = Color.alphaBlend(ink, surface);
+  if ((laid.computeLuminance() - surface.computeLuminance()).abs() >= 0.22) return ink;
+  return surface.computeLuminance() > 0.5 ? const Color(0xFF101418) : const Color(0xFFF2F5FA);
+}
 
 final RegExp _tag = RegExp(
   r'''<(/?)([a-zA-Z][a-zA-Z0-9]*)((?:"[^"]*"|'[^']*'|[^"'<>])*)>''',
